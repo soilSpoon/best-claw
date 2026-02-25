@@ -4,3 +4,19 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+base64 = "0.22"
+clap = { version = "4", default-features = false, features = ["derive", "std"] }
+dirs = "6"
+pi = { package = "pi_agent_rust", version = "0.1", default-features = false }
+# pi_agent_rust 0.1.7 currently breaks with asupersync 0.2.6 (recv mutability mismatch).
+asupersync = "=0.2.5"
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+tokio = { version = "1.49.0", features = ["macros", "rt", "sync", "time"] }
+toml = "0.8"
+teloxide = { version = "0.13", default-features = false, features = ["ctrlc_handler", "rustls"] }
+ratatui = "0.30.0"
+crossterm = "0.29"
+sysinfo = "0.38"
+
+[dev-dependencies]
