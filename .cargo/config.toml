@@ -1,0 +1,2 @@
+[patch.crates-io]
+pi_agent_rust = { path = "../benchmark/coding-agent/pi_agent_rust" }

@@ -336,6 +336,7 @@ name = "best-claw"
 version = "0.1.0"
 dependencies = [
  "asupersync",
+ "async-trait",
  "base64 0.22.1",
  "clap",
  "crossterm",
@@ -3527,8 +3528,6 @@ dependencies = [
 [[package]]
 name = "pi_agent_rust"
 version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5168fc48b61c8bcb4b63414c0079477cb3783b98a5bc0a35f02edd71f7c0ce94"
 dependencies = [
  "anyhow",
  "ast-grep-core",

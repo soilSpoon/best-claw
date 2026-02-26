@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     io,
     sync::mpsc::{Receiver, TryRecvError},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crossterm::{
@@ -40,10 +40,16 @@ impl FocusPane {
     }
 }
 
+#[derive(Debug, Clone)]
+struct LogEntry {
+    time_hms: String,
+    message: String,
+}
+
 #[derive(Debug)]
 pub struct TuiModel {
     status: String,
-    logs: VecDeque<String>,
+    logs: VecDeque<LogEntry>,
     input_mode: bool,
     input_buffer: String,
     focus: FocusPane,
@@ -62,7 +68,10 @@ impl Default for TuiModel {
 
         Self {
             status: "ready".to_string(),
-            logs: VecDeque::from(["app started".to_string()]),
+            logs: VecDeque::from([LogEntry {
+                time_hms: current_time_hms(),
+                message: "app started".to_string(),
+            }]),
             input_mode: false,
             input_buffer: String::new(),
             focus: FocusPane::Traffic,
@@ -75,13 +84,28 @@ impl Default for TuiModel {
     }
 }
 
+fn current_time_hms() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let day_seconds = seconds % 86_400;
+    let hours = day_seconds / 3_600;
+    let minutes = (day_seconds % 3_600) / 60;
+    let secs = day_seconds % 60;
+    format!("{hours:02}:{minutes:02}:{secs:02}")
+}
+
 impl TuiModel {
     pub fn set_status(&mut self, value: &str) {
         self.status = value.to_string();
     }
 
     pub fn append_log(&mut self, value: &str) {
-        self.logs.push_back(value.to_string());
+        self.logs.push_back(LogEntry {
+            time_hms: current_time_hms(),
+            message: value.to_string(),
+        });
         while self.logs.len() > LOG_CAPACITY {
             let _ = self.logs.pop_front();
         }
@@ -149,10 +173,10 @@ impl TuiModel {
 
     fn current_model(&self) -> String {
         for line in self.logs.iter().rev() {
-            if let Some(model) = line.strip_prefix("model switched to ") {
+            if let Some(model) = line.message.strip_prefix("model switched to ") {
                 return model.trim().to_string();
             }
-            if let Some(rest) = line.strip_prefix("gateway started (provider: ") {
+            if let Some(rest) = line.message.strip_prefix("gateway started (provider: ") {
                 if let Some(model_start) = rest.find("model: ") {
                     let model = &rest[(model_start + 7)..];
                     return model.trim_end_matches(')').trim().to_string();
@@ -165,11 +189,11 @@ impl TuiModel {
     fn pairing_lines(&self, max: usize) -> Vec<String> {
         let mut tail = VecDeque::new();
         for line in &self.logs {
-            if line.contains("pairing")
-                || line.contains("code=")
-                || line.contains("Approved telegram sender")
+            if line.message.contains("pairing")
+                || line.message.contains("code=")
+                || line.message.contains("Approved telegram sender")
             {
-                tail.push_back(line.clone());
+                tail.push_back(format!("[{}] {}", line.time_hms, line.message));
                 while tail.len() > max {
                     let _ = tail.pop_front();
                 }
@@ -181,8 +205,8 @@ impl TuiModel {
     fn traffic_lines(&self, max: usize) -> Vec<String> {
         let mut tail = VecDeque::new();
         for line in &self.logs {
-            if line.starts_with("incoming from") || line.starts_with("reply to") {
-                tail.push_back(line.clone());
+            if line.message.starts_with("incoming from") || line.message.starts_with("reply to") {
+                tail.push_back(format!("[{}] {}", line.time_hms, line.message));
                 while tail.len() > max {
                     let _ = tail.pop_front();
                 }
@@ -193,7 +217,11 @@ impl TuiModel {
 
     fn latest_event_lines(&self, max: usize) -> Vec<String> {
         let start = self.logs.len().saturating_sub(max);
-        self.logs.iter().skip(start).cloned().collect()
+        self.logs
+            .iter()
+            .skip(start)
+            .map(|line| format!("[{}] {}", line.time_hms, line.message))
+            .collect()
     }
 
     pub fn render_text(&self) -> String {
