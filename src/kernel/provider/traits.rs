@@ -1,0 +1,87 @@
+//! LLM driver trait definition.
+
+use std::pin::Pin;
+
+use async_trait::async_trait;
+
+use super::error::LlmError;
+use super::tools::ToolsPayload;
+use super::types::{CompletionRequest, CompletionResponse, StreamEvent};
+
+/// Stream result type for streaming completions.
+pub type StreamResult = Pin<Box<dyn futures::Stream<Item = Result<StreamEvent, LlmError>> + Send>>;
+
+/// Trait for LLM provider drivers.
+#[async_trait]
+pub trait LlmDriver: Send + Sync {
+    /// Send a completion request and get a response.
+    async fn complete(
+        &self,
+        request: &CompletionRequest,
+        tools: Option<&ToolsPayload>,
+    ) -> Result<CompletionResponse, LlmError>;
+
+    /// Stream a completion request, returning a stream of events.
+    async fn stream(
+        &self,
+        request: &CompletionRequest,
+        tools: Option<&ToolsPayload>,
+    ) -> Result<StreamResult, LlmError>;
+
+    /// Check if driver supports native tool calling.
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
+    /// Check if driver supports vision/image inputs.
+    fn supports_vision(&self) -> bool {
+        false
+    }
+
+    /// Get the provider name for logging/debugging.
+    fn provider_name(&self) -> &str;
+}
+
+/// Configuration for creating a driver.
+#[derive(Debug, Clone)]
+pub struct DriverConfig {
+    pub provider: String,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+}
+
+impl DriverConfig {
+    pub fn new(provider: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            api_key: None,
+            base_url: None,
+        }
+    }
+
+    pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
+        self.api_key = Some(key.into());
+        self
+    }
+
+    pub fn with_base_url(mut self, url: impl Into<String>) -> Self {
+        self.base_url = Some(url.into());
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_driver_config() {
+        let config = DriverConfig::new("openai")
+            .with_api_key("sk-test")
+            .with_base_url("https://api.example.com");
+
+        assert_eq!(config.provider, "openai");
+        assert_eq!(config.api_key, Some("sk-test".to_string()));
+        assert_eq!(config.base_url, Some("https://api.example.com".to_string()));
+    }
+}

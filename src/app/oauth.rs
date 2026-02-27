@@ -1,0 +1,1135 @@
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit},
+};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::config_files::{
+    ConfigFile, SecretsFile, default_config_path, default_secrets_path, read_toml_file, write_file,
+};
+
+const OPENAI_CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const OPENAI_CODEX_OAUTH_AUTHORIZE_URL: &str = "https://auth.openai.com/oauth/authorize";
+const OPENAI_CODEX_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+const OPENAI_CODEX_OAUTH_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
+const OPENAI_CODEX_OAUTH_SCOPES: &str = "openid profile email offline_access";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredToken {
+    version: u8,
+    provider: String,
+    access_token: String,
+    refresh_token: Option<String>,
+    obtained_at_epoch_secs: u64,
+    expires_at_epoch_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenResponse {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn token_store_path(config: &ConfigFile) -> PathBuf {
+    PathBuf::from(&config.token_store.path)
+}
+
+fn generate_verifier() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn generate_state() -> String {
+    let mut bytes = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn pkce_challenge(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+fn decode_key(key_base64: &str) -> Result<[u8; 32], String> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(key_base64)
+        .map_err(|err| format!("invalid token_store.key_base64: {err}"))?;
+    if bytes.len() != 32 {
+        return Err("token_store.key_base64 must decode to exactly 32 bytes".to_string());
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&bytes);
+    Ok(key)
+}
+
+fn encrypt_token(token: &StoredToken, key_base64: &str) -> Result<String, String> {
+    let key = decode_key(key_base64)?;
+    let cipher = XChaCha20Poly1305::new((&key).into());
+
+    let mut nonce_bytes = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce = XNonce::from(nonce_bytes);
+
+    let plaintext = serde_json::to_vec(token)
+        .map_err(|err| format!("failed serializing oauth token: {err}"))?;
+    let ciphertext = cipher
+        .encrypt(&nonce, plaintext.as_ref())
+        .map_err(|err| format!("failed encrypting oauth token: {err}"))?;
+
+    let mut blob = Vec::with_capacity(24 + ciphertext.len());
+    blob.extend_from_slice(&nonce_bytes);
+    blob.extend_from_slice(&ciphertext);
+
+    Ok(format!("v1:{}", URL_SAFE_NO_PAD.encode(blob)))
+}
+
+fn decrypt_token(content: &str, key_base64: &str) -> Result<StoredToken, String> {
+    let (version, payload_b64) = content
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| "invalid oauth token file format".to_string())?;
+    if version != "v1" {
+        return Err(format!("unsupported oauth token format: {version}"));
+    }
+
+    let payload = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .map_err(|err| format!("invalid oauth token payload encoding: {err}"))?;
+    if payload.len() < 24 {
+        return Err("oauth token payload is too short".to_string());
+    }
+
+    let mut nonce_bytes = [0u8; 24];
+    nonce_bytes.copy_from_slice(&payload[..24]);
+    let ciphertext = &payload[24..];
+
+    let key = decode_key(key_base64)?;
+    let cipher = XChaCha20Poly1305::new((&key).into());
+    let nonce = XNonce::from(nonce_bytes);
+
+    let plaintext = cipher
+        .decrypt(&nonce, ciphertext)
+        .map_err(|err| format!("failed decrypting oauth token: {err}"))?;
+
+    serde_json::from_slice::<StoredToken>(&plaintext)
+        .map_err(|err| format!("failed parsing oauth token payload: {err}"))
+}
+
+fn parse_authorization_input(input: &str) -> (String, Option<String>) {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return (String::new(), None);
+    }
+
+    if let Ok(url) = reqwest::Url::parse(raw) {
+        let code = url
+            .query_pairs()
+            .find(|(key, _)| key == "code")
+            .map(|(_, value)| value.to_string())
+            .unwrap_or_default();
+        let state = url
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .map(|(_, value)| value.to_string());
+        if !code.is_empty() {
+            return (code, state);
+        }
+    }
+
+    if raw.contains("code=") {
+        let query = raw.trim_start_matches('?');
+        let params = reqwest::Url::parse(&format!("https://example.invalid/?{query}"));
+        if let Ok(parsed) = params {
+            let code = parsed
+                .query_pairs()
+                .find(|(key, _)| key == "code")
+                .map(|(_, value)| value.to_string())
+                .unwrap_or_default();
+            let state = parsed
+                .query_pairs()
+                .find(|(key, _)| key == "state")
+                .map(|(_, value)| value.to_string());
+            if !code.is_empty() {
+                return (code, state);
+            }
+        }
+    }
+
+    (raw.to_string(), None)
+}
+
+fn read_request_path(buffer: &str) -> Option<String> {
+    let first = buffer.lines().next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?;
+    if method != "GET" {
+        return None;
+    }
+    parts.next().map(ToString::to_string)
+}
+
+fn build_http_response_string(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn write_http_response(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+    let response = build_http_response_string(status, body);
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+fn wait_for_browser_callback(state: &str, timeout: Duration) -> Result<Option<String>, String> {
+    let listener = TcpListener::bind("127.0.0.1:1455")
+        .map_err(|err| format!("failed to listen on 127.0.0.1:1455: {err}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|err| format!("failed to set oauth listener nonblocking: {err}"))?;
+
+    let started = SystemTime::now();
+    loop {
+        if started.elapsed().unwrap_or_default() > timeout {
+            return Ok(None);
+        }
+
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let mut buffer = [0u8; 8192];
+                let size = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..size]);
+                let Some(path) = read_request_path(&request) else {
+                    write_http_response(&mut stream, "405 Method Not Allowed", "invalid request");
+                    continue;
+                };
+
+                let url = reqwest::Url::parse(&format!("http://localhost{path}"));
+                let Ok(parsed) = url else {
+                    write_http_response(&mut stream, "400 Bad Request", "invalid callback path");
+                    continue;
+                };
+
+                let parsed_state = parsed
+                    .query_pairs()
+                    .find(|(key, _)| key == "state")
+                    .map(|(_, value)| value.to_string())
+                    .unwrap_or_default();
+                if parsed_state != state {
+                    write_http_response(&mut stream, "400 Bad Request", "state mismatch");
+                    continue;
+                }
+
+                let code = parsed
+                    .query_pairs()
+                    .find(|(key, _)| key == "code")
+                    .map(|(_, value)| value.to_string())
+                    .unwrap_or_default();
+                if code.is_empty() {
+                    write_http_response(&mut stream, "400 Bad Request", "missing code");
+                    continue;
+                }
+
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "<html><body><h2>OAuth complete</h2><p>You can return to terminal.</p></body></html>",
+                );
+                return Ok(Some(code));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(err) => return Err(format!("oauth callback listener failed: {err}")),
+        }
+    }
+}
+
+pub(super) fn prompt_manual_code() -> Result<String, String> {
+    print!("Paste callback URL or code: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|err| format!("failed to flush prompt: {err}"))?;
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|err| format!("failed to read callback input: {err}"))?;
+    Ok(line.trim().to_string())
+}
+
+async fn exchange_token_with_client(
+    client: &reqwest::Client,
+    token_url: &str,
+    code: &str,
+    verifier: &str,
+) -> Result<TokenResponse, String> {
+    let response = client
+        .post(token_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", OPENAI_CODEX_OAUTH_CLIENT_ID),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", OPENAI_CODEX_OAUTH_REDIRECT_URI),
+        ])
+        .send()
+        .await
+        .map_err(|err| format!("oauth token exchange request failed: {err}"))?;
+
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|err| format!("oauth token response read failed: {err}"))?;
+
+    if !status.is_success() {
+        return Err(format!(
+            "oauth token exchange failed with status {status}: {body}"
+        ));
+    }
+
+    serde_json::from_str::<TokenResponse>(&body)
+        .map_err(|err| format!("oauth token response parse failed: {err}"))
+}
+
+async fn exchange_token(code: &str, verifier: &str) -> Result<TokenResponse, String> {
+    let client = reqwest::Client::new();
+    exchange_token_with_client(&client, OPENAI_CODEX_OAUTH_TOKEN_URL, code, verifier).await
+}
+
+fn build_authorize_url(verifier: &str, state: &str) -> Result<String, String> {
+    let challenge = pkce_challenge(verifier);
+    let mut auth_url = reqwest::Url::parse(OPENAI_CODEX_OAUTH_AUTHORIZE_URL)
+        .map_err(|err| format!("failed building oauth authorize url: {err}"))?;
+    auth_url
+        .query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", OPENAI_CODEX_OAUTH_CLIENT_ID)
+        .append_pair("redirect_uri", OPENAI_CODEX_OAUTH_REDIRECT_URI)
+        .append_pair("scope", OPENAI_CODEX_OAUTH_SCOPES)
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("state", state)
+        .append_pair("id_token_add_organizations", "true")
+        .append_pair("codex_cli_simplified_flow", "true")
+        .append_pair("originator", "best-claw");
+    Ok(auth_url.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn try_open_browser(url: &str) -> Result<(), String> {
+    let status = Command::new("open")
+        .arg(url)
+        .status()
+        .map_err(|err| format!("failed to execute 'open': {err}"))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("'open' exited with status {status}"))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn try_open_browser(url: &str) -> Result<(), String> {
+    let status = Command::new("rundll32")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(url)
+        .status()
+        .map_err(|err| format!("failed to execute 'rundll32': {err}"))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("'rundll32' exited with status {status}"))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn try_open_browser(url: &str) -> Result<(), String> {
+    let status = Command::new("xdg-open")
+        .arg(url)
+        .status()
+        .map_err(|err| format!("failed to execute 'xdg-open': {err}"))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("'xdg-open' exited with status {status}"))
+    }
+}
+
+#[cfg(not(any(target_os = "windows", unix)))]
+fn try_open_browser(_url: &str) -> Result<(), String> {
+    Err("automatic browser opening is not supported on this platform".to_string())
+}
+
+pub(super) async fn run_oauth_login<F>(mut log: F, allow_manual_input: bool) -> (i32, String)
+where
+    F: FnMut(String),
+{
+    let config_path = match default_config_path() {
+        Ok(path) => path,
+        Err(err) => return (2, err),
+    };
+    let secrets_path = match default_secrets_path() {
+        Ok(path) => path,
+        Err(err) => return (2, err),
+    };
+
+    let config: ConfigFile = match read_toml_file(&config_path) {
+        Ok(cfg) => cfg,
+        Err(err) => return (2, err),
+    };
+    let secrets: SecretsFile = match read_toml_file(&secrets_path) {
+        Ok(value) => value,
+        Err(err) => return (2, err),
+    };
+
+    if secrets.token_store.key_base64.trim().is_empty() {
+        return (
+            2,
+            "secrets.token_store.key_base64 is empty; rerun onboard or regenerate secrets"
+                .to_string(),
+        );
+    }
+
+    let verifier = generate_verifier();
+    let state = generate_state();
+    let auth_url = match build_authorize_url(&verifier, &state) {
+        Ok(value) => value,
+        Err(err) => return (2, err),
+    };
+
+    log("Open this URL in your browser:".to_string());
+    log(auth_url.clone());
+    if let Err(err) = try_open_browser(&auth_url) {
+        log(format!(
+            "Failed to open browser automatically: {err}. Open the URL above manually."
+        ));
+    }
+    log("Waiting for callback on http://localhost:1455/auth/callback ...".to_string());
+
+    let mut code = match wait_for_browser_callback(&state, Duration::from_secs(300)) {
+        Ok(Some(value)) => value,
+        Ok(None) => String::new(),
+        Err(err) => {
+            if !allow_manual_input {
+                return (2, err);
+            }
+            log(err);
+            String::new()
+        }
+    };
+
+    if code.is_empty() && allow_manual_input {
+        log(
+            "Callback not received automatically. Paste callback URL or code in terminal."
+                .to_string(),
+        );
+        let input = match prompt_manual_code() {
+            Ok(value) => value,
+            Err(err) => return (2, err),
+        };
+        let (parsed_code, parsed_state) = parse_authorization_input(&input);
+        if parsed_code.is_empty() {
+            return (
+                2,
+                "failed to parse authorization code from input".to_string(),
+            );
+        }
+        if let Some(found_state) = parsed_state
+            && found_state != state
+        {
+            return (2, "oauth state mismatch; run login again".to_string());
+        }
+        code = parsed_code;
+    }
+
+    if code.is_empty() {
+        return (
+            2,
+            "oauth callback not received; run login again".to_string(),
+        );
+    }
+
+    let token_response = match exchange_token(&code, &verifier).await {
+        Ok(value) => value,
+        Err(err) => return (2, err),
+    };
+
+    let access_token = match token_response.access_token {
+        Some(token) if !token.trim().is_empty() => token,
+        _ => return (2, "oauth token response missing access_token".to_string()),
+    };
+
+    let now = now_epoch_secs();
+    let stored = StoredToken {
+        version: 1,
+        provider: config.codex.provider.clone(),
+        access_token,
+        refresh_token: token_response.refresh_token,
+        obtained_at_epoch_secs: now,
+        expires_at_epoch_secs: token_response
+            .expires_in
+            .map(|value| now.saturating_add(value)),
+    };
+
+    let encrypted = match encrypt_token(&stored, &secrets.token_store.key_base64) {
+        Ok(value) => value,
+        Err(err) => return (2, err),
+    };
+
+    let token_path = token_store_path(&config);
+    if let Err(err) = write_file(&token_path, &encrypted) {
+        return (2, err);
+    }
+
+    (
+        0,
+        format!(
+            "oauth login complete; token stored at {}",
+            token_path.display()
+        ),
+    )
+}
+
+pub(super) fn resolve_oauth_access_token(
+    config: &ConfigFile,
+    secrets: &SecretsFile,
+) -> Result<Option<String>, String> {
+    let token_path = token_store_path(config);
+    if !token_path.exists() {
+        return Ok(None);
+    }
+
+    if secrets.token_store.key_base64.trim().is_empty() {
+        return Err(
+            "secrets.token_store.key_base64 is required for oauth token decryption".to_string(),
+        );
+    }
+
+    let encrypted = fs::read_to_string(&token_path).map_err(|err| {
+        format!(
+            "failed reading oauth token store {}: {err}",
+            token_path.display()
+        )
+    })?;
+    let stored = decrypt_token(&encrypted, &secrets.token_store.key_base64)?;
+
+    if let Some(exp) = stored.expires_at_epoch_secs
+        && now_epoch_secs().saturating_add(60) >= exp
+    {
+        return Err("stored oauth token is expired; run oauth login again".to_string());
+    }
+
+    if stored.access_token.trim().is_empty() {
+        return Err("stored oauth token is empty; run oauth login again".to_string());
+    }
+
+    Ok(Some(stored.access_token))
+}
+
+pub(super) async fn run_auth_login() -> (i32, String) {
+    run_oauth_login(|line| println!("{line}"), true).await
+}
+
+pub(super) async fn run_auth_login_for_tui() -> (i32, Vec<String>) {
+    let mut logs = Vec::new();
+    let result = run_oauth_login(|line| logs.push(line), false).await;
+    let mut out = logs;
+    out.push(result.1.clone());
+    (result.0, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        env, fs,
+        net::{TcpListener, TcpStream},
+        path::{Path, PathBuf},
+        process, thread,
+    };
+
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    fn unique_temp_dir(prefix: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = env::temp_dir().join(format!("best_claw_{prefix}_{}_{}", process::id(), nonce));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn lock_home_and_port_sensitive_tests() -> std::sync::MutexGuard<'static, ()> {
+        crate::test_support::env_lock()
+    }
+
+    fn with_temp_home<T>(prefix: &str, f: impl FnOnce(&Path) -> T) -> T {
+        let _guard = lock_home_and_port_sensitive_tests();
+        let home = unique_temp_dir(prefix);
+        let previous = env::var_os("HOME");
+        unsafe {
+            env::set_var("HOME", &home);
+        }
+        let result = f(&home);
+        match previous {
+            Some(value) => unsafe {
+                env::set_var("HOME", value);
+            },
+            None => unsafe {
+                env::remove_var("HOME");
+            },
+        }
+        let _ = fs::remove_dir_all(&home);
+        result
+    }
+
+    fn write_default_config(home: &Path) {
+        let best_claw_dir = home.join(".best-claw");
+        fs::create_dir_all(&best_claw_dir).expect("create .best-claw");
+        let token_path = best_claw_dir.join("oauth.token.enc");
+        let config = format!(
+            "[http]\nbind_host = \"127.0.0.1\"\nbind_port = 1450\n\n[codex]\nprovider = \"openai\"\nmodel = \"gpt-4.1-mini\"\n\n[token_store]\npath = \"{}\"\n\n[telegram]\nallow_from = []\ndm_policy = \"allow\"\npairing_store_path = \"{}\"\n",
+            token_path.display(),
+            best_claw_dir.join("telegram-pairing.toml").display()
+        );
+        fs::write(best_claw_dir.join("config.toml"), config).expect("write config.toml");
+    }
+
+    fn write_secrets_with_key(home: &Path, key_base64: &str) {
+        let best_claw_dir = home.join(".best-claw");
+        fs::create_dir_all(&best_claw_dir).expect("create .best-claw");
+        let secrets = format!(
+            "[telegram]\nbot_token = \"dummy\"\n\n[token_store]\nkey_base64 = \"{key_base64}\"\n"
+        );
+        fs::write(best_claw_dir.join("secrets.toml"), secrets).expect("write secrets.toml");
+    }
+
+    fn send_localhost_raw_request(request: &str) -> String {
+        let mut stream = TcpStream::connect("127.0.0.1:1455").expect("connect localhost:1455");
+        stream
+            .write_all(request.as_bytes())
+            .expect("write callback request");
+        stream.flush().expect("flush callback request");
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        response
+    }
+
+    fn send_localhost_callback_get(path_and_query: &str) -> String {
+        let request = format!(
+            "GET {path_and_query} HTTP/1.1\r\nHost: localhost:1455\r\nConnection: close\r\n\r\n"
+        );
+        send_localhost_raw_request(&request)
+    }
+
+    fn start_single_response_test_server(
+        status: &str,
+        body: &str,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        let status_line = status.to_string();
+        let body_text = body.to_string();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test server request");
+            let mut buffer = [0u8; 8192];
+            let _ = stream.read(&mut buffer);
+            let response = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_text}",
+                body_text.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write test server response");
+            stream.flush().expect("flush test server response");
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn test_config(token_path: &str) -> ConfigFile {
+        ConfigFile {
+            http: super::super::config_files::HttpFileConfig {
+                bind_host: "127.0.0.1".to_string(),
+                bind_port: 0,
+            },
+            codex: super::super::config_files::CodexFileConfig {
+                provider: "openai".to_string(),
+                model: "gpt-4.1-mini".to_string(),
+            },
+            token_store: super::super::config_files::TokenStoreFileConfig {
+                path: token_path.to_string(),
+            },
+            telegram: super::super::config_files::TelegramFileConfig {
+                allow_from: Vec::new(),
+                dm_policy: "allow".to_string(),
+                pairing_store_path: String::new(),
+            },
+        }
+    }
+
+    fn test_secrets(key_base64: &str) -> SecretsFile {
+        SecretsFile {
+            telegram: super::super::config_files::TelegramSecretsFileConfig {
+                bot_token: String::new(),
+            },
+            token_store: super::super::config_files::TokenStoreSecretsFileConfig {
+                key_base64: key_base64.to_string(),
+            },
+        }
+    }
+
+    fn sample_token(expires_at_epoch_secs: Option<u64>, access_token: &str) -> StoredToken {
+        StoredToken {
+            version: 1,
+            provider: "openai".to_string(),
+            access_token: access_token.to_string(),
+            refresh_token: Some("refresh".to_string()),
+            obtained_at_epoch_secs: now_epoch_secs(),
+            expires_at_epoch_secs,
+        }
+    }
+
+    #[test]
+    fn decode_key_valid_invalid_and_wrong_length() {
+        let valid = URL_SAFE_NO_PAD.encode([7u8; 32]);
+        let decoded = decode_key(&valid).expect("decode valid key");
+        assert_eq!(decoded, [7u8; 32]);
+
+        let invalid = decode_key("***").expect_err("invalid base64 should fail");
+        assert!(invalid.starts_with("invalid token_store.key_base64:"));
+
+        let wrong_len = URL_SAFE_NO_PAD.encode([1u8; 31]);
+        let err = decode_key(&wrong_len).expect_err("wrong length should fail");
+        assert_eq!(
+            err,
+            "token_store.key_base64 must decode to exactly 32 bytes"
+        );
+    }
+
+    #[test]
+    fn encrypt_decrypt_roundtrip() {
+        let key = URL_SAFE_NO_PAD.encode([2u8; 32]);
+        let input = sample_token(Some(now_epoch_secs().saturating_add(3600)), "access");
+
+        let encrypted = encrypt_token(&input, &key).expect("encrypt");
+        let output = decrypt_token(&encrypted, &key).expect("decrypt");
+
+        assert_eq!(output.version, input.version);
+        assert_eq!(output.provider, input.provider);
+        assert_eq!(output.access_token, input.access_token);
+        assert_eq!(output.refresh_token, input.refresh_token);
+        assert_eq!(output.obtained_at_epoch_secs, input.obtained_at_epoch_secs);
+        assert_eq!(output.expires_at_epoch_secs, input.expires_at_epoch_secs);
+    }
+
+    #[test]
+    fn decrypt_token_error_branches() {
+        let key = URL_SAFE_NO_PAD.encode([3u8; 32]);
+
+        let unsupported = decrypt_token("v2:abc", &key).expect_err("unsupported version");
+        assert_eq!(unsupported, "unsupported oauth token format: v2");
+
+        let invalid_payload = decrypt_token("v1:**", &key).expect_err("invalid payload encoding");
+        assert!(invalid_payload.starts_with("invalid oauth token payload encoding:"));
+
+        let short_payload = format!("v1:{}", URL_SAFE_NO_PAD.encode([9u8; 8]));
+        let short_err = decrypt_token(&short_payload, &key).expect_err("short payload");
+        assert_eq!(short_err, "oauth token payload is too short");
+
+        let encrypted = encrypt_token(&sample_token(None, "token"), &key).expect("encrypt");
+        let wrong_key = URL_SAFE_NO_PAD.encode([4u8; 32]);
+        let decrypt_err = decrypt_token(&encrypted, &wrong_key).expect_err("wrong key");
+        assert!(decrypt_err.starts_with("failed decrypting oauth token:"));
+    }
+
+    #[test]
+    fn parse_authorization_input_cases() {
+        assert_eq!(parse_authorization_input(""), (String::new(), None));
+        assert_eq!(
+            parse_authorization_input("plain-code"),
+            ("plain-code".to_string(), None)
+        );
+        assert_eq!(
+            parse_authorization_input("code=inline"),
+            ("inline".to_string(), None)
+        );
+
+        assert_eq!(
+            parse_authorization_input("http://localhost:1455/auth/callback?code=abc&state=s1"),
+            ("abc".to_string(), Some("s1".to_string()))
+        );
+        assert_eq!(
+            parse_authorization_input("?code=abc2&state=s2"),
+            ("abc2".to_string(), Some("s2".to_string()))
+        );
+
+        let fallback = "http://localhost:1455/auth/callback?state=only-state";
+        assert_eq!(
+            parse_authorization_input(fallback),
+            (fallback.to_string(), None)
+        );
+    }
+
+    #[test]
+    fn read_request_path_cases() {
+        let req = "GET /auth/callback?code=a HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        assert_eq!(
+            read_request_path(req),
+            Some("/auth/callback?code=a".to_string())
+        );
+        assert_eq!(
+            read_request_path("POST /auth/callback HTTP/1.1\r\n\r\n"),
+            None
+        );
+        assert_eq!(read_request_path(""), None);
+        assert_eq!(read_request_path("GET"), None);
+    }
+
+    #[test]
+    fn build_http_response_string_shape() {
+        let body = "hello";
+        let response = build_http_response_string("200 OK", body);
+
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.contains("Content-Type: text/html; charset=utf-8\r\n"));
+        assert!(response.contains("Content-Length: 5\r\n"));
+        assert!(response.contains("Connection: close\r\n\r\n"));
+        assert!(response.ends_with(body));
+    }
+
+    #[test]
+    fn build_authorize_url_contains_required_params_and_pkce_challenge() {
+        let verifier = "verifier-123";
+        let state = "state-xyz";
+        let url = build_authorize_url(verifier, state).expect("build authorize url");
+        let parsed = reqwest::Url::parse(&url).expect("parse authorize url");
+        let query: std::collections::HashMap<String, String> =
+            parsed.query_pairs().into_owned().collect();
+
+        assert_eq!(query.get("response_type"), Some(&"code".to_string()));
+        assert_eq!(
+            query.get("client_id"),
+            Some(&OPENAI_CODEX_OAUTH_CLIENT_ID.to_string())
+        );
+        assert_eq!(
+            query.get("redirect_uri"),
+            Some(&OPENAI_CODEX_OAUTH_REDIRECT_URI.to_string())
+        );
+        assert_eq!(
+            query.get("scope"),
+            Some(&OPENAI_CODEX_OAUTH_SCOPES.to_string())
+        );
+        assert_eq!(
+            query.get("code_challenge_method"),
+            Some(&"S256".to_string())
+        );
+        assert_eq!(query.get("state"), Some(&state.to_string()));
+        assert_eq!(query.get("code_challenge"), Some(&pkce_challenge(verifier)));
+    }
+
+    #[test]
+    fn exchange_token_with_client_success_from_local_server() {
+        let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let client = reqwest::Client::new();
+        let (url, handle) = start_single_response_test_server(
+            "200 OK",
+            r#"{"access_token":"token-a","refresh_token":"refresh-a","expires_in":3600}"#,
+        );
+
+        let result = runtime
+            .block_on(exchange_token_with_client(
+                &client,
+                &url,
+                "code-a",
+                "verifier-a",
+            ))
+            .expect("exchange token should succeed");
+        handle.join().expect("join test server");
+
+        assert_eq!(result.access_token, Some("token-a".to_string()));
+        assert_eq!(result.refresh_token, Some("refresh-a".to_string()));
+        assert_eq!(result.expires_in, Some(3600));
+    }
+
+    #[test]
+    fn exchange_token_with_client_non_success_status_returns_error() {
+        let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let client = reqwest::Client::new();
+        let (url, handle) =
+            start_single_response_test_server("400 Bad Request", r#"{"error":"invalid_grant"}"#);
+
+        let err = runtime
+            .block_on(exchange_token_with_client(
+                &client,
+                &url,
+                "code-b",
+                "verifier-b",
+            ))
+            .expect_err("exchange token should fail");
+        handle.join().expect("join test server");
+
+        assert_eq!(
+            err,
+            "oauth token exchange failed with status 400 Bad Request: {\"error\":\"invalid_grant\"}"
+        );
+    }
+
+    #[test]
+    fn exchange_token_with_client_invalid_json_returns_parse_error() {
+        let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let client = reqwest::Client::new();
+        let (url, handle) = start_single_response_test_server("200 OK", "not-json");
+
+        let err = runtime
+            .block_on(exchange_token_with_client(
+                &client,
+                &url,
+                "code-c",
+                "verifier-c",
+            ))
+            .expect_err("exchange token should fail parse");
+        handle.join().expect("join test server");
+
+        assert!(err.starts_with("oauth token response parse failed:"));
+    }
+
+    #[test]
+    fn wait_for_browser_callback_timeout_returns_none() {
+        let _guard = lock_home_and_port_sensitive_tests();
+        let result = wait_for_browser_callback("state-timeout", Duration::from_millis(1))
+            .expect("wait callback should not error");
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn wait_for_browser_callback_success_returns_code() {
+        let _guard = lock_home_and_port_sensitive_tests();
+        let expected_state = "state-ok".to_string();
+        let expected_code = "code-ok".to_string();
+
+        let state_for_client = expected_state.clone();
+        let code_for_client = expected_code.clone();
+        let client = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            send_localhost_callback_get(&format!(
+                "/auth/callback?state={state_for_client}&code={code_for_client}"
+            ))
+        });
+
+        let result = wait_for_browser_callback(&expected_state, Duration::from_secs(2))
+            .expect("wait callback should not error");
+        assert_eq!(result, Some(expected_code));
+
+        let response = client.join().expect("join callback client");
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    }
+
+    #[test]
+    fn wait_for_browser_callback_mismatched_state_then_timeout() {
+        let _guard = lock_home_and_port_sensitive_tests();
+        let expected_state = "state-expected".to_string();
+
+        let client = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            send_localhost_callback_get("/auth/callback?state=state-wrong&code=code-ignored")
+        });
+
+        let result = wait_for_browser_callback(&expected_state, Duration::from_millis(250))
+            .expect("wait callback should not error");
+        assert_eq!(result, None);
+
+        let response = client.join().expect("join callback client");
+        assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(response.contains("state mismatch"));
+    }
+
+    #[test]
+    fn wait_for_browser_callback_invalid_method_returns_405_body() {
+        let _guard = lock_home_and_port_sensitive_tests();
+        let client = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            send_localhost_raw_request(
+                "POST /auth/callback?state=state-method&code=ignored HTTP/1.1\r\nHost: localhost:1455\r\nConnection: close\r\n\r\n",
+            )
+        });
+
+        let result = wait_for_browser_callback("state-method", Duration::from_millis(250))
+            .expect("wait callback should not error");
+        assert_eq!(result, None);
+
+        let response = client.join().expect("join callback client");
+        assert!(response.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
+        assert!(response.contains("invalid request"));
+    }
+
+    #[test]
+    fn wait_for_browser_callback_missing_code_returns_400_body() {
+        let _guard = lock_home_and_port_sensitive_tests();
+        let client = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            send_localhost_callback_get("/auth/callback?state=state-missing-code")
+        });
+
+        let result = wait_for_browser_callback("state-missing-code", Duration::from_millis(250))
+            .expect("wait callback should not error");
+        assert_eq!(result, None);
+
+        let response = client.join().expect("join callback client");
+        assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(response.contains("missing code"));
+    }
+
+    #[test]
+    fn wait_for_browser_callback_invalid_callback_path_returns_400_body() {
+        let _guard = lock_home_and_port_sensitive_tests();
+        let client = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            send_localhost_raw_request(
+                "GET % HTTP/1.1\r\nHost: localhost:1455\r\nConnection: close\r\n\r\n",
+            )
+        });
+
+        let result = wait_for_browser_callback("state-invalid-path", Duration::from_millis(250))
+            .expect("wait callback should not error");
+        assert_eq!(result, None);
+
+        let response = client.join().expect("join callback client");
+        assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(
+            response.contains("invalid callback path"),
+            "unexpected response: {response}"
+        );
+    }
+
+    #[test]
+    fn run_oauth_login_missing_config_returns_read_error() {
+        with_temp_home("oauth_missing_config", |_| {
+            let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+            let (code, message) = runtime.block_on(run_oauth_login(|_| {}, false));
+            assert_eq!(code, 2);
+            assert!(message.contains("failed reading"));
+            assert!(message.contains("config.toml"));
+        });
+    }
+
+    #[test]
+    fn run_oauth_login_missing_secrets_returns_read_error() {
+        with_temp_home("oauth_missing_secrets", |home| {
+            write_default_config(home);
+            let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+            let (code, message) = runtime.block_on(run_oauth_login(|_| {}, false));
+            assert_eq!(code, 2);
+            assert!(message.contains("failed reading"));
+            assert!(message.contains("secrets.toml"));
+        });
+    }
+
+    #[test]
+    fn run_oauth_login_empty_key_base64_returns_exact_error() {
+        with_temp_home("oauth_empty_key", |home| {
+            write_default_config(home);
+            write_secrets_with_key(home, "");
+            let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+            let (code, message) = runtime.block_on(run_oauth_login(|_| {}, false));
+            assert_eq!(code, 2);
+            assert_eq!(
+                message,
+                "secrets.token_store.key_base64 is empty; rerun onboard or regenerate secrets"
+            );
+        });
+    }
+
+    #[test]
+    fn run_oauth_login_bind_failure_without_manual_input_returns_listener_error() {
+        with_temp_home("oauth_bind_failure", |home| {
+            write_default_config(home);
+            write_secrets_with_key(home, &URL_SAFE_NO_PAD.encode([11u8; 32]));
+            let occupied = TcpListener::bind("127.0.0.1:1455").expect("occupy oauth callback port");
+            let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+            let (code, message) = runtime.block_on(run_oauth_login(|_| {}, false));
+            drop(occupied);
+            assert_eq!(code, 2);
+            assert!(
+                message.starts_with("failed to listen on 127.0.0.1:1455:"),
+                "unexpected message: {message}"
+            );
+        });
+    }
+
+    #[test]
+    fn resolve_oauth_access_token_branches() {
+        let dir = unique_temp_dir("oauth_resolve");
+        let token_path = dir.join("oauth.token.enc");
+        let token_path_str = token_path.to_string_lossy().to_string();
+        let config = test_config(&token_path_str);
+
+        let key = URL_SAFE_NO_PAD.encode([8u8; 32]);
+
+        let none =
+            resolve_oauth_access_token(&config, &test_secrets(&key)).expect("missing token file");
+        assert_eq!(none, None);
+
+        fs::write(&token_path, "v1:abc").expect("write token file");
+        let missing_key = resolve_oauth_access_token(&config, &test_secrets(""))
+            .expect_err("missing key should fail");
+        assert_eq!(
+            missing_key,
+            "secrets.token_store.key_base64 is required for oauth token decryption"
+        );
+
+        let expired = sample_token(Some(now_epoch_secs().saturating_sub(1)), "token");
+        let encrypted_expired = encrypt_token(&expired, &key).expect("encrypt expired token");
+        fs::write(&token_path, encrypted_expired).expect("write expired token");
+        let expired_err =
+            resolve_oauth_access_token(&config, &test_secrets(&key)).expect_err("expired token");
+        assert_eq!(
+            expired_err,
+            "stored oauth token is expired; run oauth login again"
+        );
+
+        let empty = sample_token(Some(now_epoch_secs().saturating_add(3600)), "   ");
+        let encrypted_empty = encrypt_token(&empty, &key).expect("encrypt empty token");
+        fs::write(&token_path, encrypted_empty).expect("write empty token");
+        let empty_err =
+            resolve_oauth_access_token(&config, &test_secrets(&key)).expect_err("empty token");
+        assert_eq!(
+            empty_err,
+            "stored oauth token is empty; run oauth login again"
+        );
+
+        let valid = sample_token(Some(now_epoch_secs().saturating_add(3600)), "valid-token");
+        let encrypted_valid = encrypt_token(&valid, &key).expect("encrypt valid token");
+        fs::write(&token_path, encrypted_valid).expect("write valid token");
+        let found = resolve_oauth_access_token(&config, &test_secrets(&key)).expect("valid token");
+        assert_eq!(found, Some("valid-token".to_string()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

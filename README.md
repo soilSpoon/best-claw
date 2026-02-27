@@ -23,13 +23,19 @@ cargo run -- pairing list
 cargo run -- pairing approve <code>
 ```
 
-4. Run gateway
+4. Optional: OAuth login (single command)
+
+```bash
+cargo run -- auth
+```
+
+5. Run gateway
 
 ```bash
 cargo run -- gateway
 ```
 
-5. Stop gateway
+6. Stop gateway
 
 - Press `q` in the gateway TUI.
 
@@ -45,3 +51,4 @@ Approved users (admins) can send these bot DM commands:
 
 - `/pairing list`
 - `/pairing approve <code>`
+- `/auth` (runs OAuth login flow)

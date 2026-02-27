@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AppCommand {
     Onboard,
+    AuthLogin,
     ConfigCheck,
     PairingList,
     PairingApprove(String),
@@ -22,6 +23,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum CliCommand {
     Onboard,
+    Auth,
     Gateway,
     GatewayCore,
     Config {
@@ -51,6 +53,7 @@ pub(crate) fn parse_command(args: &[String]) -> Result<AppCommand, String> {
     };
 
     if first != "onboard"
+        && first != "auth"
         && first != "gateway"
         && first != "gateway-core"
         && first != "config"
@@ -62,6 +65,7 @@ pub(crate) fn parse_command(args: &[String]) -> Result<AppCommand, String> {
     let cli = Cli::try_parse_from(args).map_err(|err| err.to_string())?;
     match cli.command {
         Some(CliCommand::Onboard) => Ok(AppCommand::Onboard),
+        Some(CliCommand::Auth) => Ok(AppCommand::AuthLogin),
         Some(CliCommand::Gateway) => Ok(AppCommand::Gateway),
         Some(CliCommand::GatewayCore) => Ok(AppCommand::GatewayCore),
         Some(CliCommand::Config {
@@ -137,6 +141,8 @@ pub(crate) enum GatewayControlCommand {
     PairingList,
     PairingApprove(String),
     ModelSet(String),
+    AuthLogin,
+    Status,
 }
 
 pub(crate) fn parse_gateway_control_command(text: &str) -> Option<GatewayControlCommand> {
@@ -164,6 +170,14 @@ pub(crate) fn parse_gateway_control_command(text: &str) -> Option<GatewayControl
         }
     }
 
+    if trimmed == "/auth" || trimmed == "auth" {
+        return Some(GatewayControlCommand::AuthLogin);
+    }
+
+    if trimmed == "/status" || trimmed == "status" {
+        return Some(GatewayControlCommand::Status);
+    }
+
     None
 }
 
@@ -178,7 +192,12 @@ pub(crate) fn compose_profile_system_prompt(
     )
 }
 
-pub(crate) fn compose_turn_input(sender_id: i64, chat_id: &str, dm_policy: &str, text: &str) -> String {
+pub(crate) fn compose_turn_input(
+    sender_id: i64,
+    chat_id: &str,
+    dm_policy: &str,
+    text: &str,
+) -> String {
     format!(
         "[turn_context]\nsender_id={sender_id}\nchat_id={chat_id}\ndm_policy={dm_policy}\n[/turn_context]\n\n[message]\n{text}"
     )
@@ -217,6 +236,13 @@ mod tests {
         let args = vec!["best-claw".to_string(), "onboard".to_string()];
         let command = parse_command(&args).expect("command parse");
         assert_eq!(command, AppCommand::Onboard);
+    }
+
+    #[test]
+    fn parses_auth_login() {
+        let args = vec!["best-claw".to_string(), "auth".to_string()];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(command, AppCommand::AuthLogin);
     }
 
     #[test]

@@ -1,5 +1,6 @@
-use super::ports::{ChannelPort, ChannelTurn, ModelRequest};
+use super::ChannelPort;
 
+#[derive(Default)]
 pub struct TelegramChannelPort;
 
 impl TelegramChannelPort {
@@ -12,13 +13,23 @@ impl ChannelPort for TelegramChannelPort {
     fn channel_name(&self) -> &str {
         "telegram"
     }
+}
 
-    fn to_model_request(&self, turn: &ChannelTurn, dm_policy: &str) -> ModelRequest {
-        ModelRequest {
-            sender_id: turn.sender_id,
-            chat_id: turn.chat_id.clone(),
-            dm_policy: dm_policy.to_string(),
-            user_text: turn.text.clone(),
-        }
+#[cfg(test)]
+mod tests {
+    use crate::kernel::ChannelPort;
+
+    use super::TelegramChannelPort;
+
+    #[test]
+    fn new_constructs_telegram_channel_port() {
+        let channel = TelegramChannelPort::new();
+        assert_eq!(channel.channel_name(), "telegram");
+    }
+
+    #[test]
+    fn channel_name_returns_telegram() {
+        let channel = TelegramChannelPort;
+        assert_eq!(channel.channel_name(), "telegram");
     }
 }

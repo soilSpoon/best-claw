@@ -176,11 +176,11 @@ impl TuiModel {
             if let Some(model) = line.message.strip_prefix("model switched to ") {
                 return model.trim().to_string();
             }
-            if let Some(rest) = line.message.strip_prefix("gateway started (provider: ") {
-                if let Some(model_start) = rest.find("model: ") {
-                    let model = &rest[(model_start + 7)..];
-                    return model.trim_end_matches(')').trim().to_string();
-                }
+            if let Some(rest) = line.message.strip_prefix("gateway started (provider: ")
+                && let Some(model_start) = rest.find("model: ")
+            {
+                let model = &rest[(model_start + 7)..];
+                return model.trim_end_matches(')').trim().to_string();
             }
         }
         "unknown".to_string()
@@ -229,7 +229,9 @@ impl TuiModel {
         out.push_str("best-claw\n");
         out.push_str(&format!("status: {}\n", self.status));
         out.push_str("keys: q quit | : command\n");
-        out.push_str("commands: pairing list | pairing approve <code> | model set <name>\n\n");
+        out.push_str(
+            "commands: pairing list | pairing approve <code> | model set <name> | auth\n\n",
+        );
         out.push_str("logs:\n");
         for line in self.latest_event_lines(20) {
             out.push_str(&format!("- {line}\n"));
@@ -358,7 +360,7 @@ pub fn run_gateway_tui(
                     f.render_widget(events, right[1]);
 
                     let help = Line::from(
-                        "q quit  |  : command  |  Tab focus  |  pairing list  |  pairing approve <code>  |  model set <name>",
+                        "q quit  |  : command  |  Tab focus  |  pairing list  |  pairing approve <code>  |  model set <name>  |  auth",
                     )
                     .fg(Color::DarkGray);
                     f.render_widget(Paragraph::new(help), rows[2]);
@@ -435,16 +437,343 @@ pub fn run_gateway_tui(
 
 #[cfg(test)]
 mod tests {
-    use super::TuiModel;
+    use std::{
+        collections::VecDeque,
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use ratatui::style::{Color, Style};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use super::{
+        FocusPane, LOG_CAPACITY, LogEntry, TuiModel, current_time_hms, pane_style, run_gateway_tui,
+    };
+
+    fn model_with_logs(messages: &[&str]) -> TuiModel {
+        TuiModel {
+            logs: messages
+                .iter()
+                .enumerate()
+                .map(|(i, message)| LogEntry {
+                    time_hms: format!("00:00:{i:02}"),
+                    message: (*message).to_string(),
+                })
+                .collect::<VecDeque<_>>(),
+            ..Default::default()
+        }
+    }
 
     #[test]
-    fn render_text_includes_status_and_logs() {
-        let mut model = TuiModel::default();
-        model.set_status("running");
-        model.append_log("incoming from 1: hello");
+    fn focus_pane_next_cycles() {
+        assert_eq!(FocusPane::Pairing.next(), FocusPane::Traffic);
+        assert_eq!(FocusPane::Traffic.next(), FocusPane::Events);
+        assert_eq!(FocusPane::Events.next(), FocusPane::Pairing);
+    }
 
-        let rendered = model.render_text();
-        assert!(rendered.contains("status: running"));
-        assert!(rendered.contains("incoming from 1: hello"));
+    #[test]
+    fn current_time_hms_has_hh_mm_ss_shape() {
+        let value = current_time_hms();
+        assert_eq!(value.len(), 8);
+        assert_eq!(&value[2..3], ":");
+        assert_eq!(&value[5..6], ":");
+        assert!(value.chars().enumerate().all(|(idx, ch)| {
+            if idx == 2 || idx == 5 {
+                ch == ':'
+            } else {
+                ch.is_ascii_digit()
+            }
+        }));
+    }
+
+    #[test]
+    fn input_mode_transitions_and_buffer_ops() {
+        let mut model = TuiModel::default();
+
+        model.push_input_char('x');
+        assert_eq!(model.input_buffer, "x");
+
+        model.start_input_mode();
+        assert!(model.input_mode);
+        assert!(model.input_buffer.is_empty());
+
+        model.push_input_char('a');
+        model.push_input_char('b');
+        model.pop_input_char();
+        assert_eq!(model.input_buffer, "a");
+
+        model.stop_input_mode();
+        assert!(!model.input_mode);
+        assert!(model.input_buffer.is_empty());
+
+        model.start_input_mode();
+        model.push_input_char(' ');
+        model.push_input_char('o');
+        model.push_input_char('k');
+        model.push_input_char(' ');
+        let value = model.take_input();
+        assert_eq!(value, "ok");
+        assert!(!model.input_mode);
+        assert!(model.input_buffer.is_empty());
+    }
+
+    #[test]
+    fn take_input_trims_edge_cases() {
+        let mut model = TuiModel::default();
+
+        model.start_input_mode();
+        for ch in [' ', '\t', '\n', ' '] {
+            model.push_input_char(ch);
+        }
+        assert_eq!(model.take_input(), "");
+        assert!(!model.input_mode);
+        assert!(model.input_buffer.is_empty());
+
+        model.start_input_mode();
+        for ch in ['\t', 'a', ' ', 'b', '\n'] {
+            model.push_input_char(ch);
+        }
+        assert_eq!(model.take_input(), "a b");
+        assert!(!model.input_mode);
+        assert!(model.input_buffer.is_empty());
+    }
+
+    #[test]
+    fn rotate_focus_cycles_all_panes() {
+        let mut model = TuiModel::default();
+        assert_eq!(model.focus, FocusPane::Traffic);
+
+        model.rotate_focus();
+        assert_eq!(model.focus, FocusPane::Events);
+
+        model.rotate_focus();
+        assert_eq!(model.focus, FocusPane::Pairing);
+
+        model.rotate_focus();
+        assert_eq!(model.focus, FocusPane::Traffic);
+    }
+
+    #[test]
+    fn append_log_keeps_log_capacity_tail() {
+        let mut model = TuiModel::default();
+        model.logs.clear();
+
+        for i in 0..(LOG_CAPACITY + 10) {
+            model.append_log(&format!("entry-{i}"));
+        }
+
+        assert_eq!(model.logs.len(), LOG_CAPACITY);
+        let first = model.logs.front().map(|l| l.message.as_str());
+        let last = model.logs.back().map(|l| l.message.as_str());
+        assert_eq!(first, Some("entry-10"));
+        assert_eq!(last, Some("entry-209"));
+    }
+
+    #[test]
+    fn maybe_refresh_resources_skips_when_recently_updated() {
+        let mut model = TuiModel {
+            cpu_percent: Some(12.5),
+            memory_mb: Some(64),
+            last_resource_update: Some(Instant::now()),
+            ..Default::default()
+        };
+
+        let before_update = model.last_resource_update;
+        model.maybe_refresh_resources();
+
+        assert_eq!(model.last_resource_update, before_update);
+        assert_eq!(model.cpu_percent, Some(12.5));
+        assert_eq!(model.memory_mb, Some(64));
+    }
+
+    #[test]
+    fn maybe_refresh_resources_refreshes_when_stale_or_missing() {
+        let mut model = TuiModel {
+            last_resource_update: None,
+            ..Default::default()
+        };
+
+        model.maybe_refresh_resources();
+
+        assert!(model.last_resource_update.is_some());
+        assert!(
+            model.cpu_percent.is_some() || model.resource_summary().starts_with("cpu=n/a mem=")
+        );
+        assert!(model.memory_mb.is_some() || model.resource_summary().contains(" mem=n/a"));
+        assert!(model.resource_summary().starts_with("cpu="));
+        assert!(model.resource_summary().contains(" mem="));
+    }
+
+    #[test]
+    fn resource_summary_formats_with_and_without_values() {
+        let model = TuiModel {
+            cpu_percent: None,
+            memory_mb: None,
+            ..Default::default()
+        };
+        assert_eq!(model.resource_summary(), "cpu=n/a mem=n/a");
+
+        let model = TuiModel {
+            cpu_percent: Some(7.25),
+            memory_mb: Some(123),
+            ..Default::default()
+        };
+        assert_eq!(model.resource_summary(), "cpu=7.2% mem=123 MB");
+    }
+
+    #[test]
+    fn current_model_prefers_latest_switch_then_gateway_fallback_then_unknown() {
+        let model = model_with_logs(&[
+            "gateway started (provider: x, model: gpt-4o)",
+            "model switched to claude-3-5-sonnet",
+        ]);
+        assert_eq!(model.current_model(), "claude-3-5-sonnet");
+
+        let model = model_with_logs(&["gateway started (provider: x, model: gpt-4o)"]);
+        assert_eq!(model.current_model(), "gpt-4o");
+
+        let model = model_with_logs(&["something else"]);
+        assert_eq!(model.current_model(), "unknown");
+    }
+
+    #[test]
+    fn current_model_parsing_edge_branches() {
+        let model = model_with_logs(&[
+            "gateway started (provider: x, model: gpt-4o-mini))",
+            "gateway started (provider: x)",
+        ]);
+        assert_eq!(model.current_model(), "gpt-4o-mini");
+
+        let model = model_with_logs(&["gateway started (provider: x)", "model switched to   "]);
+        assert_eq!(model.current_model(), "");
+    }
+
+    #[test]
+    fn pairing_lines_filters_and_tails() {
+        let model = model_with_logs(&[
+            "noise",
+            "pairing requested",
+            "code=111111",
+            "Approved telegram sender 42",
+            "pairing done",
+        ]);
+
+        let lines = model.pairing_lines(2);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("Approved telegram sender 42"));
+        assert!(lines[1].contains("pairing done"));
+    }
+
+    #[test]
+    fn traffic_lines_filters_and_tails() {
+        let model = model_with_logs(&[
+            "incoming from 1: a",
+            "noise",
+            "reply to 1: b",
+            "incoming from 2: c",
+        ]);
+
+        let lines = model.traffic_lines(2);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("reply to 1: b"));
+        assert!(lines[1].contains("incoming from 2: c"));
+    }
+
+    #[test]
+    fn latest_event_lines_returns_tail() {
+        let model = model_with_logs(&["a", "b", "c", "d"]);
+        let lines = model.latest_event_lines(2);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("b") || lines[0].contains("c"));
+        assert!(lines[0].contains("c"));
+        assert!(lines[1].contains("d"));
+
+        let lines_all = model.latest_event_lines(99);
+        assert_eq!(lines_all.len(), 4);
+    }
+
+    #[test]
+    fn render_text_with_and_without_input_mode() {
+        let mut model = model_with_logs(&["incoming from 1: hello"]);
+        model.set_status("running");
+
+        let normal = model.render_text();
+        assert!(normal.contains("status: running"));
+        assert!(!normal.contains("cmd> "));
+
+        model.start_input_mode();
+        model.push_input_char('p');
+        model.push_input_char('i');
+        model.push_input_char('n');
+        model.push_input_char('g');
+        let input = model.render_text();
+        assert!(input.contains("cmd> ping"));
+    }
+
+    #[test]
+    fn render_text_keeps_logs_visible_while_input_mode_with_buffer() {
+        let mut model = model_with_logs(&["incoming from 1: hello", "reply to 1: world"]);
+        model.start_input_mode();
+        model.push_input_char('m');
+        model.push_input_char('o');
+        model.push_input_char('d');
+        model.push_input_char('e');
+        model.push_input_char('l');
+
+        let text = model.render_text();
+        assert!(text.contains("incoming from 1: hello"));
+        assert!(text.contains("reply to 1: world"));
+        assert!(text.contains("cmd> model"));
+    }
+
+    #[test]
+    fn render_text_handles_empty_logs_and_input_prompt_states() {
+        let mut model = TuiModel::default();
+        model.logs.clear();
+        model.set_status("idle");
+
+        let no_input = model.render_text();
+        assert!(no_input.contains("best-claw"));
+        assert!(no_input.contains("status: idle"));
+        assert!(no_input.contains("logs:\n"));
+        assert!(!no_input.contains("- ["));
+        assert!(!no_input.contains("\ncmd> "));
+
+        model.start_input_mode();
+        let with_input = model.render_text();
+        assert!(with_input.contains("\ncmd> "));
+    }
+
+    #[test]
+    fn run_gateway_tui_returns_early_error_in_non_interactive_context() {
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        drop(log_tx);
+        let (control_tx, _control_rx) = unbounded_channel::<String>();
+        let (result_tx, result_rx) = mpsc::channel();
+
+        let handle = thread::spawn(move || {
+            let result = run_gateway_tui(log_rx, control_tx);
+            let _ = result_tx.send(result);
+        });
+
+        let result = result_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("run_gateway_tui did not return within timeout");
+
+        let err = result.expect_err("expected non-interactive TUI startup to fail");
+        assert!(
+            err.starts_with("failed to enable raw mode:")
+                || err.starts_with("failed to enter alternate screen:"),
+            "unexpected error prefix: {err}"
+        );
+
+        handle.join().expect("tui thread panicked");
+    }
+
+    #[test]
+    fn pane_style_uses_focused_and_unfocused_colors() {
+        assert_eq!(pane_style(true), Style::default().fg(Color::Cyan));
+        assert_eq!(pane_style(false), Style::default().fg(Color::DarkGray));
     }
 }

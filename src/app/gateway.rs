@@ -2,37 +2,44 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use pi::resources::{LoadSkillsOptions, format_skills_for_prompt, load_skills};
-use teloxide::{prelude::*, respond, types::ChatAction};
+use teloxide::{
+    prelude::*,
+    respond,
+    types::{ChatAction, Message as TgMessage, ParseMode},
+};
+use tokio::{runtime::Handle, task::block_in_place};
 
 use crate::{
     domain::{
-        GatewayControlCommand, compose_profile_system_prompt, format_pairing_pending_lines,
-        parse_gateway_control_command,
+        GatewayControlCommand, compose_profile_system_prompt, compose_turn_input,
+        format_pairing_pending_lines, parse_gateway_control_command,
     },
     kernel::{
-        channel::TelegramChannelPort,
-        ports::{ChannelPort, ChannelTurn, ProviderPort, SecurityPolicyPort},
-        provider::PiSessionProvider,
-        provider_registry::{ProviderBootstrap, ProviderRegistry},
-        security::TelegramSecurityPolicy,
+        ChannelPort, CompletionRequest, DriverConfig, LlmDriver, Message as LlmMessage,
+        SecurityPolicyPort, TelegramChannelPort, TelegramSecurityPolicy, create_driver,
     },
     tui::run_gateway_tui,
 };
 
 use super::{
     config_files::{
-        ConfigFile, SecretsFile, default_allowed_tools, default_config_path, default_secrets_path,
-        profile_dir_path, read_toml_file,
+        ConfigFile, SecretsFile, default_config_path, default_secrets_path, profile_dir_path,
+        read_toml_file,
     },
+    memory::{
+        CompactConfig, SqliteMemoryStore, build_turn_text_with_history, estimate_tokens,
+        keep_recent_tokens_for_window, resolve_context_window,
+    },
+    oauth::{resolve_oauth_access_token, run_auth_login_for_tui},
     pairing_store::load_pairing_file,
     run_pairing_approve,
+    skills::load_profile_skills,
 };
 
 async fn run_typing_loop(bot: Bot, chat_id: ChatId) {
@@ -40,6 +47,13 @@ async fn run_typing_loop(bot: Bot, chat_id: ChatId) {
     loop {
         interval.tick().await;
         let _ = bot.send_chat_action(chat_id, ChatAction::Typing).await;
+    }
+}
+
+fn now_epoch_secs() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs() as i64,
+        Err(_) => 0,
     }
 }
 
@@ -62,23 +76,122 @@ fn load_profile_system_prompt(profile_dir: &Path) -> Result<String, String> {
     ))
 }
 
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn render_telegram_html(text: &str) -> String {
+    let escaped = escape_html(text);
+    let chars: Vec<char> = escaped.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut strong = false;
+    while i < chars.len() {
+        if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
+            if strong {
+                out.push_str("</b>");
+            } else {
+                out.push_str("<b>");
+            }
+            strong = !strong;
+            i += 2;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    if strong {
+        out.push_str("</b>");
+    }
+    out
+}
+
+fn format_gateway_started_log(provider_name: &str, model: &str, channel_name: &str) -> String {
+    format!("gateway started (provider: {provider_name}, model: {model}, channel: {channel_name})")
+}
+
+fn format_unknown_control_command(command: &str) -> String {
+    format!(
+        "unknown command: {command} (use: pairing list | pairing approve <code> | model set <name> | auth | status)"
+    )
+}
+
+fn format_gateway_core_spawn_error(err: &io::Error) -> String {
+    format!("failed to start gateway core: {err}")
+}
+
+fn spawn_gateway_core_process(exe_path: &Path) -> Result<Child, String> {
+    Command::new(exe_path)
+        .arg("gateway-core")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|err| format_gateway_core_spawn_error(&err))
+}
+
+fn read_gateway_startup_files(
+    config_path: &Path,
+    secrets_path: &Path,
+) -> Result<(ConfigFile, SecretsFile), String> {
+    let config: ConfigFile = read_toml_file(config_path)?;
+    let secrets: SecretsFile = read_toml_file(secrets_path)?;
+    Ok((config, secrets))
+}
+
+fn validate_telegram_bot_token(token: &str) -> Result<(), String> {
+    if token.trim().is_empty() {
+        return Err("telegram bot token is empty in secrets.toml".to_string());
+    }
+    Ok(())
+}
+
+fn build_gateway_completion_request(
+    model: &str,
+    system_prompt: &str,
+    sender_id: i64,
+    chat_id: &str,
+    dm_policy: &str,
+    text_with_history: &str,
+) -> (CompletionRequest, String) {
+    let turn_input = compose_turn_input(sender_id, chat_id, dm_policy, text_with_history);
+    let request = CompletionRequest {
+        model: model.to_string(),
+        messages: vec![
+            LlmMessage::system(system_prompt.to_string()),
+            LlmMessage::user(turn_input.clone()),
+        ],
+        max_tokens: Some(4096),
+        temperature: Some(0.7),
+        stream: false,
+    };
+    (request, turn_input)
+}
 
 struct GatewayKernelState {
-    provider: PiSessionProvider,
-    channel: TelegramChannelPort,
+    driver: Arc<dyn LlmDriver>,
+    model: String,
+    system_prompt: String,
     security_policy: TelegramSecurityPolicy,
+    memory_store: Option<SqliteMemoryStore>,
 }
 
 impl GatewayKernelState {
     fn new(
-        provider: PiSessionProvider,
-        channel: TelegramChannelPort,
+        driver: Arc<dyn LlmDriver>,
+        model: String,
+        system_prompt: String,
         security_policy: TelegramSecurityPolicy,
+        memory_store: Option<SqliteMemoryStore>,
     ) -> Self {
         Self {
-            provider,
-            channel,
+            driver,
+            model,
+            system_prompt,
             security_policy,
+            memory_store,
         }
     }
 }
@@ -89,15 +202,9 @@ pub(super) async fn run_gateway() -> (i32, String) {
         Err(err) => return (2, format!("failed to resolve current executable: {err}")),
     };
 
-    let mut child = match Command::new(exe_path)
-        .arg("gateway-core")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
+    let mut child = match spawn_gateway_core_process(&exe_path) {
         Ok(process) => process,
-        Err(err) => return (2, format!("failed to start gateway core: {err}")),
+        Err(err) => return (2, err),
     };
 
     let Some(child_stdout) = child.stdout.take() else {
@@ -175,17 +282,13 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
         Err(err) => return (2, err),
     };
 
-    let config: ConfigFile = match read_toml_file(&config_path) {
-        Ok(cfg) => cfg,
-        Err(err) => return (2, err),
-    };
-    let secrets: SecretsFile = match read_toml_file(&secrets_path) {
+    let (config, secrets) = match read_gateway_startup_files(&config_path, &secrets_path) {
         Ok(value) => value,
         Err(err) => return (2, err),
     };
 
-    if secrets.telegram.bot_token.trim().is_empty() {
-        return (2, "telegram bot token is empty in secrets.toml".to_string());
+    if let Err(err) = validate_telegram_bot_token(&secrets.telegram.bot_token) {
+        return (2, err);
     }
 
     let pairing_path = PathBuf::from(&config.telegram.pairing_store_path);
@@ -196,46 +299,22 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
         Ok(path) => path,
         Err(err) => return (2, err),
     };
-    let mut profile_system_prompt = match load_profile_system_prompt(&profile_dir) {
+    let profile_system_prompt = match load_profile_system_prompt(&profile_dir) {
         Ok(value) => value,
         Err(err) => return (2, err),
     };
 
-    let workspace_dir = match std::env::current_dir() {
-        Ok(path) => path,
-        Err(err) => return (2, format!("failed to resolve workspace dir: {err}")),
-    };
-    let skills_result = load_skills(LoadSkillsOptions {
-        cwd: workspace_dir.clone(),
-        agent_dir: profile_dir
-            .parent()
-            .map_or_else(|| profile_dir.clone(), Path::to_path_buf),
-        skill_paths: vec![workspace_dir.join(".agents/skills")],
-        include_defaults: false,
-    });
-    let skills_prompt = format_skills_for_prompt(&skills_result.skills);
-    if !skills_prompt.is_empty() {
-        profile_system_prompt.push_str(&skills_prompt);
-    }
-
+    let provider_name = config.codex.provider.clone();
     let model = config.codex.model.clone();
-    let provider_name = "openai-codex".to_string();
-    let enabled_tools = default_allowed_tools();
-    let extension_paths = Vec::new();
-
-    let provider_registry = ProviderRegistry::new();
-    let provider = match provider_registry
-        .create(ProviderBootstrap {
-            provider_name: provider_name.clone(),
-            model: model.clone(),
-            system_prompt: profile_system_prompt.clone(),
-            enabled_tools,
-            extension_paths: extension_paths.clone(),
-        })
-        .await
-    {
-        Ok(provider) => provider,
-        Err(err) => return (2, err),
+    let mut driver_config = DriverConfig::new(provider_name.clone());
+    if let Ok(Some(token)) = resolve_oauth_access_token(&config, &secrets) {
+        driver_config = driver_config
+            .with_api_key(token)
+            .with_base_url("https://chatgpt.com/backend-api/codex/responses");
+    }
+    let driver = match create_driver(&driver_config) {
+        Ok(driver) => driver,
+        Err(err) => return (2, err.to_string()),
     };
 
     let (log_tx, log_rx) = mpsc::channel::<String>();
@@ -264,24 +343,78 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
         let _ = shutdown_tx.send(());
     });
 
-    let channel = TelegramChannelPort::new();
+    let channel_name = TelegramChannelPort::new().channel_name().to_string();
     let security_policy = TelegramSecurityPolicy::new(
         dm_policy_value.clone(),
         allowlist_users.clone(),
         pairing_path.clone(),
     );
+    let memory_store = match SqliteMemoryStore::open_default() {
+        Ok(store) => {
+            let _ = log_tx.send("memory sqlite initialized".to_string());
+
+            match load_profile_skills(&profile_dir) {
+                Ok(skills) => {
+                    if let Err(err) = store.sync_skills_registry(&skills) {
+                        let _ = log_tx.send(format!("skills registry sync warning: {err}"));
+                    }
+                    match store.enabled_skills() {
+                        Ok(enabled) => {
+                            if !enabled.is_empty() {
+                                let names = enabled
+                                    .iter()
+                                    .map(|s| {
+                                        let version = s
+                                            .version
+                                            .clone()
+                                            .unwrap_or_else(|| "unknown".to_string());
+                                        let source = s
+                                            .source
+                                            .clone()
+                                            .unwrap_or_else(|| "unknown".to_string());
+                                        format!(
+                                            "{}@{} ({}, enabled={})",
+                                            s.skill_name, version, source, s.enabled
+                                        )
+                                    })
+                                    .collect::<Vec<String>>()
+                                    .join(", ");
+                                let _ = log_tx.send(format!("skills restored: {names}"));
+                            }
+                        }
+                        Err(err) => {
+                            let _ = log_tx.send(format!("skills restore warning: {err}"));
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = log_tx.send(format!("skills discovery warning: {err}"));
+                }
+            }
+
+            Some(store)
+        }
+        Err(err) => {
+            let _ = log_tx.send(format!("memory disabled: {err}"));
+            None
+        }
+    };
+
     let kernel_state = Arc::new(tokio::sync::Mutex::new(GatewayKernelState::new(
-        provider,
-        channel,
+        driver,
+        model.clone(),
+        profile_system_prompt,
         security_policy,
+        memory_store,
     )));
     let kernel_for_bot = Arc::clone(&kernel_state);
     let kernel_for_control = Arc::clone(&kernel_state);
     let bot = Bot::new(secrets.telegram.bot_token);
-    let _ = log_tx.send(format!(
-        "gateway started (provider: {provider_name}, model: {model})"
+    let _ = log_tx.send(format_gateway_started_log(
+        &provider_name,
+        &model,
+        &channel_name,
     ));
-    let _ = log_tx.send("session mode: eager init".to_string());
 
     let control_logs = log_tx.clone();
     let control_pairing_path = pairing_path.clone();
@@ -297,8 +430,8 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
                             ));
                         }
                         Err(err) => {
-                            let _ =
-                                control_logs.send(format!("failed to load pairing requests: {err}"));
+                            let _ = control_logs
+                                .send(format!("failed to load pairing requests: {err}"));
                         }
                     }
                 }
@@ -308,19 +441,24 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
                 }
                 Some(GatewayControlCommand::ModelSet(next_model)) => {
                     let mut guard = kernel_for_control.lock().await;
-                    match guard.provider.switch_model(next_model.clone()).await {
-                        Ok(()) => {
-                            let _ = control_logs.send(format!("model switched to {next_model}"));
-                        }
-                        Err(err) => {
-                            let _ = control_logs.send(format!("model switch failed: {err}"));
-                        }
+                    guard.model = next_model.clone();
+                    let _ = control_logs.send(format!("model switched to {next_model}"));
+                }
+                Some(GatewayControlCommand::AuthLogin) => {
+                    let (code, lines) = run_auth_login_for_tui().await;
+                    for line in lines {
+                        let _ = control_logs.send(line);
+                    }
+                    if code == 0 {
+                        let _ = control_logs.send("oauth login succeeded".to_string());
                     }
                 }
+                Some(GatewayControlCommand::Status) => {
+                    let _ = control_logs
+                        .send("status is available via telegram /status command".to_string());
+                }
                 None => {
-                    let _ = control_logs.send(format!(
-                        "unknown command: {command} (use: pairing list | pairing approve <code> | model set <name>)"
-                    ));
+                    let _ = control_logs.send(format_unknown_control_command(&command));
                 }
             }
         }
@@ -329,7 +467,7 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
     let bot_logs = log_tx.clone();
     let pairing_path_for_bot = pairing_path.clone();
     let mut bot_task = tokio::spawn(async move {
-        teloxide::repl(bot, move |bot: Bot, msg: Message| {
+        teloxide::repl(bot, move |bot: Bot, msg: TgMessage| {
             let tx = bot_logs.clone();
             let kernel = Arc::clone(&kernel_for_bot);
             let pairing_path = pairing_path_for_bot.clone();
@@ -389,11 +527,43 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
                             message
                         }
                         GatewayControlCommand::ModelSet(_) => {
-                            "model switch is available in gateway tui (`:model set <name>`)."
-                                .to_string()
+                            "model switch is available in gateway tui (`:model set <name>`).".to_string()
+                        }
+                        GatewayControlCommand::AuthLogin => {
+                            let (code, lines) = run_auth_login_for_tui().await;
+                            if code == 0 {
+                                "oauth login succeeded".to_string()
+                            } else {
+                                lines.last().cloned().unwrap_or_else(|| "oauth login failed".to_string())
+                            }
+                        }
+                        GatewayControlCommand::Status => {
+                            let guard = kernel.lock().await;
+                            let context_window = resolve_context_window(&guard.model);
+                            let thread_id = format!("tg:chat:{}", msg.chat.id);
+                            match &guard.memory_store {
+                                Some(store) => match store.thread_status(&thread_id, context_window) {
+                                    Ok(snapshot) => format!(
+                                        "status\nthread={}\ninput_tokens={}\noutput_tokens={}\ntotal_tokens={}\ncontext_window={}\npressure={} ({:.1}%)\ncompactions={}",
+                                        thread_id,
+                                        snapshot.input_tokens,
+                                        snapshot.output_tokens,
+                                        snapshot.total_tokens,
+                                        snapshot.context_window,
+                                        snapshot.pressure_label,
+                                        snapshot.pressure_percent,
+                                        snapshot.compaction_count,
+                                    ),
+                                    Err(err) => format!("status unavailable: {err}"),
+                                },
+                                None => "memory is disabled".to_string(),
+                            }
                         }
                     };
-                    let _ = bot.send_message(msg.chat.id, reply).await;
+                    let _ = bot
+                        .send_message(msg.chat.id, render_telegram_html(&reply))
+                        .parse_mode(ParseMode::Html)
+                        .await;
                     return respond(());
                 }
 
@@ -402,31 +572,155 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
                 let typing_task = tokio::spawn(run_typing_loop(bot.clone(), msg.chat.id));
                 let _ = tx.send("model request started".to_string());
                 let prompt_started = std::time::Instant::now();
-                let reply = {
-                    let mut guard = kernel.lock().await;
-                    let turn = ChannelTurn {
-                        sender_id,
-                        sender_text_id: from_id.clone(),
-                        chat_id: msg.chat.id.to_string(),
-                        text: text.to_string(),
+
+                let now = now_epoch_secs();
+                let thread_id = {
+                    let guard = kernel.lock().await;
+                    if let Some(store) = &guard.memory_store {
+                        match store.get_or_create_thread(&from_id, "telegram", &msg.chat.id.to_string(), now)
+                        {
+                            Ok(thread) => Some(thread.thread_id),
+                            Err(err) => {
+                                let _ = tx.send(format!("memory disabled for this turn: {err}"));
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                };
+
+                let (reply, prompt_tokens, completion_tokens, turn_input) = {
+                    let guard = kernel.lock().await;
+                    let context_window = resolve_context_window(&guard.model);
+                    let keep_recent = keep_recent_tokens_for_window(context_window);
+
+                    let history_slice = if let (Some(store), Some(tid)) = (&guard.memory_store, &thread_id) {
+                        store.load_history_slice(tid, keep_recent).ok()
+                    } else {
+                        None
                     };
-                    let request = guard
-                        .channel
-                        .to_model_request(&turn, &guard.security_policy.dm_policy);
-                    match guard.provider.complete(&request).await {
-                        Ok(response) => response.text,
+
+                    let text_with_history = build_turn_text_with_history(
+                        history_slice.as_ref(),
+                        text,
+                        &guard.system_prompt,
+                        context_window,
+                    );
+
+                    let (request, turn_input) = build_gateway_completion_request(
+                        &guard.model,
+                        &guard.system_prompt,
+                        sender_id,
+                        &msg.chat.id.to_string(),
+                        &guard.security_policy.dm_policy,
+                        &text_with_history,
+                    );
+
+                    if let (Some(store), Some(tid)) = (&guard.memory_store, &thread_id) {
+                        let _ = store.insert_message(tid, "user", text, false, None, now);
+                    }
+
+                    match guard.driver.complete(&request, None).await {
+                        Ok(response) => (
+                            response.text().to_string(),
+                            response.usage.prompt_tokens,
+                            response.usage.completion_tokens,
+                            turn_input,
+                        ),
                         Err(err) => {
-                            let _ = tx.send(err);
-                            "model request failed".to_string()
+                            let _ = tx.send(err.to_string());
+                            (
+                                "model request failed".to_string(),
+                                0,
+                                0,
+                                turn_input,
+                            )
                         }
                     }
                 };
+
+                {
+                    let guard = kernel.lock().await;
+                    if let (Some(store), Some(tid)) = (&guard.memory_store, &thread_id) {
+                        let _ = store.insert_message(
+                            tid,
+                            "assistant",
+                            &reply,
+                            false,
+                            None,
+                            now_epoch_secs(),
+                        );
+                        let estimated_input = estimate_tokens(&guard.system_prompt)
+                            .saturating_add(estimate_tokens(&turn_input));
+                        let _ = store.update_usage(
+                            tid,
+                            estimated_input,
+                            prompt_tokens,
+                            completion_tokens,
+                            now_epoch_secs(),
+                        );
+                        let keep_recent = keep_recent_tokens_for_window(resolve_context_window(&guard.model));
+                        let context_window = resolve_context_window(&guard.model);
+                        let summarizer_driver = Arc::clone(&guard.driver);
+                        let summarizer_model = guard.model.clone();
+                        let compact_result = store.compact_thread_if_needed(
+                            tid,
+                            keep_recent,
+                            context_window,
+                            &CompactConfig::default(),
+                            move |source| {
+                                block_in_place(|| {
+                                    let request = CompletionRequest {
+                                        model: summarizer_model.clone(),
+                                        messages: vec![
+                                            LlmMessage::system("You summarize older conversation history for compaction. Preserve user preferences, decisions, unresolved tasks, and critical facts in concise bullet points.".to_string()),
+                                            LlmMessage::user(source.to_string()),
+                                        ],
+                                        max_tokens: Some(1024),
+                                        temperature: Some(0.2),
+                                        stream: false,
+                                    };
+
+                                    match Handle::current().block_on(async {
+                                        summarizer_driver.complete(&request, None).await
+                                    }) {
+                                        Ok(response) => Ok(response.text().to_string()),
+                                        Err(err) => Err(format!("summarizer unavailable: {err}")),
+                                    }
+                                })
+                            },
+                        );
+
+                        match compact_result {
+                            Ok(true) => {
+                                let _ = tx.send(format!("compaction applied for thread {tid}"));
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                let _ = tx.send(format!(
+                                    "compaction failed for thread {tid}: {err}; will retry next turn"
+                                ));
+                                let notice = "memory compaction failed this turn. I will retry automatically on your next message.";
+                                let _ = bot
+                                    .send_message(msg.chat.id, render_telegram_html(notice))
+                                    .parse_mode(ParseMode::Html)
+                                    .await;
+                            }
+                        }
+                    }
+                }
+
                 let prompt_elapsed_ms = prompt_started.elapsed().as_millis();
                 let _ = tx.send(format!("model request finished in {prompt_elapsed_ms}ms"));
                 typing_task.abort();
 
                 let _ = tx.send(format!("reply to {from_id}: {}", reply.replace('\n', " ")));
-                if let Err(err) = bot.send_message(msg.chat.id, reply).await {
+                if let Err(err) = bot
+                    .send_message(msg.chat.id, render_telegram_html(&reply))
+                    .parse_mode(ParseMode::Html)
+                    .await
+                {
                     let _ = tx.send(format!("send failed: {err}"));
                 }
                 respond(())
@@ -442,13 +736,430 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
 
     bot_task.abort();
     control_task.abort();
-    if let Ok(mut guard) = kernel_state.try_lock() {
-        guard.provider.shutdown();
-    }
 
     drop(log_tx);
     let _ = stdin_reader.join();
     let _ = log_writer.join();
 
     (0, "gateway stopped".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        ffi::OsString,
+        fs, io,
+        path::{Path, PathBuf},
+        sync::{Mutex, OnceLock},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use super::*;
+    use crate::kernel::Role;
+
+    static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    fn unique_temp_path(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        std::env::temp_dir().join(format!("best-claw-{name}-{nanos}"))
+    }
+
+    struct TempHomeGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        home: PathBuf,
+        previous: Option<OsString>,
+    }
+
+    impl TempHomeGuard {
+        fn enter(name: &str) -> Self {
+            let lock = ENV_LOCK
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .expect("lock HOME mutation");
+            let home = unique_temp_path(name);
+            fs::create_dir_all(&home).expect("create temp home");
+            let previous: Option<OsString> = std::env::var_os("HOME");
+            unsafe {
+                std::env::set_var("HOME", &home);
+            }
+            Self {
+                _lock: lock,
+                home,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for TempHomeGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(value) => unsafe {
+                    std::env::set_var("HOME", value);
+                },
+                None => unsafe {
+                    std::env::remove_var("HOME");
+                },
+            }
+            let _ = fs::remove_dir_all(&self.home);
+        }
+    }
+
+    fn write_gateway_config(path: &Path) {
+        fs::write(
+            path,
+            "[http]\nbind_host = \"127.0.0.1\"\nbind_port = 8787\n\n[codex]\nprovider = \"openai\"\nmodel = \"gpt-4.1-mini\"\n\n[token_store]\npath = \"/tmp/oauth.token.enc\"\n\n[telegram]\nallow_from = []\ndm_policy = \"pairing\"\npairing_store_path = \"/tmp/telegram-pairing.toml\"\n",
+        )
+        .expect("write config");
+    }
+
+    fn write_gateway_secrets(path: &Path, bot_token: &str) {
+        fs::write(
+            path,
+            format!(
+                "[telegram]\nbot_token = \"{bot_token}\"\n\n[token_store]\nkey_base64 = \"ZmFrZS1rZXktYmFzZTY0\"\n"
+            ),
+        )
+        .expect("write secrets");
+    }
+
+    #[test]
+    fn escape_html_basic_escaping() {
+        assert_eq!(escape_html("a&b<c>d"), "a&amp;b&lt;c&gt;d");
+    }
+
+    #[test]
+    fn render_telegram_html_plain() {
+        assert_eq!(render_telegram_html("hello"), "hello");
+    }
+
+    #[test]
+    fn render_telegram_html_bold() {
+        assert_eq!(render_telegram_html("**hello**"), "<b>hello</b>");
+    }
+
+    #[test]
+    fn render_telegram_html_unclosed_bold() {
+        assert_eq!(render_telegram_html("**hello"), "<b>hello</b>");
+    }
+
+    #[test]
+    fn render_telegram_html_escaping_in_bold() {
+        assert_eq!(render_telegram_html("**a&<b>**"), "<b>a&amp;&lt;b&gt;</b>");
+    }
+
+    #[test]
+    fn render_telegram_html_multiple_bold_segments() {
+        assert_eq!(
+            render_telegram_html("hi **one** and **two**"),
+            "hi <b>one</b> and <b>two</b>"
+        );
+    }
+
+    #[test]
+    fn render_telegram_html_single_asterisks_unchanged() {
+        assert_eq!(render_telegram_html("*one*"), "*one*");
+    }
+
+    #[test]
+    fn render_telegram_html_triple_asterisk_behavior() {
+        assert_eq!(render_telegram_html("***x***"), "<b>*x</b>*");
+    }
+
+    #[test]
+    fn read_profile_markdown_missing_file_returns_empty() {
+        let path = unique_temp_path("missing-profile");
+        assert_eq!(read_profile_markdown(&path).expect("ok"), "");
+    }
+
+    #[test]
+    fn read_profile_markdown_existing_file_trimmed() {
+        let path = unique_temp_path("profile-file");
+        fs::write(&path, "  hello profile  \n").expect("write");
+        let result = read_profile_markdown(&path).expect("ok");
+        assert_eq!(result, "hello profile");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn read_profile_markdown_directory_returns_error() {
+        let dir = unique_temp_path("profile-dir-as-file");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let err = read_profile_markdown(&dir).expect_err("dir should fail to read");
+        assert!(err.contains("failed reading"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_profile_system_prompt_includes_all_sections() {
+        let dir = unique_temp_path("profile-dir");
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("AGENTS.md"), "agents section").expect("agents");
+        fs::write(dir.join("SOUL.md"), "soul section").expect("soul");
+        fs::write(dir.join("USER.md"), "user section").expect("user");
+        fs::write(dir.join("IDENTITY.md"), "identity section").expect("identity");
+
+        let loaded = load_profile_system_prompt(&dir).expect("load");
+        let expected = compose_profile_system_prompt(
+            "agents section",
+            "soul section",
+            "user section",
+            "identity section",
+        );
+        assert_eq!(loaded, expected);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_profile_system_prompt_missing_files_uses_empty_sections() {
+        let dir = unique_temp_path("profile-empty-dir");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let loaded = load_profile_system_prompt(&dir).expect("load");
+        let expected = compose_profile_system_prompt("", "", "", "");
+        assert_eq!(loaded, expected);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn now_epoch_secs_is_non_negative_and_current() {
+        let now = now_epoch_secs();
+        let sys_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_secs() as i64;
+        assert!(now >= 0);
+        assert!(now <= sys_now + 1);
+    }
+
+    #[test]
+    fn format_gateway_started_log_preserves_output_shape() {
+        assert_eq!(
+            format_gateway_started_log("openai", "gpt-4.1-mini", "telegram"),
+            "gateway started (provider: openai, model: gpt-4.1-mini, channel: telegram)"
+        );
+    }
+
+    #[test]
+    fn format_unknown_control_command_preserves_output_shape() {
+        assert_eq!(
+            format_unknown_control_command("wat"),
+            "unknown command: wat (use: pairing list | pairing approve <code> | model set <name> | auth | status)"
+        );
+    }
+
+    #[test]
+    fn format_gateway_started_log_with_empty_fields() {
+        assert_eq!(
+            format_gateway_started_log("", "", ""),
+            "gateway started (provider: , model: , channel: )"
+        );
+    }
+
+    #[test]
+    fn format_unknown_control_command_with_empty_command() {
+        assert_eq!(
+            format_unknown_control_command(""),
+            "unknown command:  (use: pairing list | pairing approve <code> | model set <name> | auth | status)"
+        );
+    }
+
+    #[test]
+    fn format_gateway_core_spawn_error_preserves_shape() {
+        let err = io::Error::new(io::ErrorKind::NotFound, "missing binary");
+        assert_eq!(
+            format_gateway_core_spawn_error(&err),
+            "failed to start gateway core: missing binary"
+        );
+    }
+
+    #[test]
+    fn spawn_gateway_core_process_formats_spawn_error() {
+        let missing = unique_temp_path("missing-gateway-core-exe");
+        let err = spawn_gateway_core_process(&missing).expect_err("spawn should fail");
+        assert!(err.starts_with("failed to start gateway core:"));
+    }
+
+    #[test]
+    fn spawn_gateway_core_process_spawns_current_exe_with_piped_stdio() {
+        let exe = std::env::current_exe().expect("current exe");
+        let mut child = spawn_gateway_core_process(&exe).expect("spawn should succeed");
+        assert!(child.stdout.is_some());
+        assert!(child.stdin.is_some());
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[tokio::test]
+    async fn run_gateway_smoke_returns_quickly_with_non_empty_message() {
+        let result = tokio::time::timeout(Duration::from_secs(3), run_gateway()).await;
+        let (code, message) = result.expect("run_gateway should not hang");
+        assert!(code == 0 || code == 2);
+        assert!(!message.trim().is_empty());
+    }
+
+    #[test]
+    fn validate_telegram_bot_token_rejects_empty_and_whitespace() {
+        assert_eq!(
+            validate_telegram_bot_token("").expect_err("empty should fail"),
+            "telegram bot token is empty in secrets.toml"
+        );
+        assert_eq!(
+            validate_telegram_bot_token("   \n\t").expect_err("whitespace should fail"),
+            "telegram bot token is empty in secrets.toml"
+        );
+    }
+
+    #[test]
+    fn validate_telegram_bot_token_accepts_non_empty() {
+        assert!(validate_telegram_bot_token("abc123").is_ok());
+    }
+
+    #[test]
+    fn read_gateway_startup_files_reads_config_and_secrets() {
+        let root = unique_temp_path("gateway-startup-files-ok");
+        fs::create_dir_all(&root).expect("mkdir");
+        let config_path = root.join("config.toml");
+        let secrets_path = root.join("secrets.toml");
+        write_gateway_config(&config_path);
+        write_gateway_secrets(&secrets_path, "bot-token");
+
+        let (config, secrets) =
+            read_gateway_startup_files(&config_path, &secrets_path).expect("read startup files");
+
+        assert_eq!(config.codex.provider, "openai");
+        assert_eq!(config.codex.model, "gpt-4.1-mini");
+        assert_eq!(secrets.telegram.bot_token, "bot-token");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_gateway_startup_files_bubbles_config_error() {
+        let root = unique_temp_path("gateway-startup-files-config-err");
+        fs::create_dir_all(&root).expect("mkdir");
+        let config_path = root.join("config.toml");
+        let secrets_path = root.join("secrets.toml");
+        fs::write(&config_path, "[telegram\ndm_policy = \"pairing\"\n").expect("invalid config");
+        write_gateway_secrets(&secrets_path, "bot-token");
+
+        let err = read_gateway_startup_files(&config_path, &secrets_path)
+            .expect_err("invalid config should fail");
+
+        assert!(err.contains("failed parsing"));
+        assert!(err.contains("config.toml"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_gateway_startup_files_bubbles_secrets_error() {
+        let root = unique_temp_path("gateway-startup-files-secrets-err");
+        fs::create_dir_all(&root).expect("mkdir");
+        let config_path = root.join("config.toml");
+        let secrets_path = root.join("secrets.toml");
+        write_gateway_config(&config_path);
+
+        let err = read_gateway_startup_files(&config_path, &secrets_path)
+            .expect_err("missing secrets should fail");
+
+        assert!(err.contains("failed reading"));
+        assert!(err.contains("secrets.toml"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_profile_system_prompt_with_mixed_present_and_missing_files() {
+        let dir = unique_temp_path("profile-mixed-dir");
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("AGENTS.md"), "  agents only  \n").expect("agents");
+        fs::write(dir.join("IDENTITY.md"), "identity only").expect("identity");
+
+        let loaded = load_profile_system_prompt(&dir).expect("load");
+        let expected = compose_profile_system_prompt("agents only", "", "", "identity only");
+
+        assert_eq!(loaded, expected);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_gateway_core_fails_when_config_missing() {
+        let _home = TempHomeGuard::enter("gateway-core-missing-config");
+        let (code, message) = run_gateway_core().await;
+        assert_eq!(code, 2);
+        assert!(message.contains("failed reading"));
+        assert!(message.contains("config.toml"));
+    }
+
+    #[tokio::test]
+    async fn run_gateway_core_fails_when_config_invalid() {
+        let home = TempHomeGuard::enter("gateway-core-invalid-config");
+        let base = home.home.join(".best-claw");
+        fs::create_dir_all(&base).expect("mkdir");
+        fs::write(
+            base.join("config.toml"),
+            "[telegram\ndm_policy = \"pairing\"\n",
+        )
+        .expect("write invalid config");
+        let (code, message) = run_gateway_core().await;
+        assert_eq!(code, 2);
+        assert!(message.contains("failed parsing"));
+        assert!(message.contains("config.toml"));
+    }
+
+    #[tokio::test]
+    async fn run_gateway_core_fails_when_secrets_missing() {
+        let home = TempHomeGuard::enter("gateway-core-missing-secrets");
+        let base = home.home.join(".best-claw");
+        fs::create_dir_all(&base).expect("mkdir");
+        write_gateway_config(&base.join("config.toml"));
+        let (code, message) = run_gateway_core().await;
+        assert_eq!(code, 2);
+        assert!(message.contains("failed reading"));
+        assert!(message.contains("secrets.toml"));
+    }
+
+    #[tokio::test]
+    async fn run_gateway_core_fails_when_telegram_token_empty() {
+        let home = TempHomeGuard::enter("gateway-core-empty-bot-token");
+        let base = home.home.join(".best-claw");
+        fs::create_dir_all(&base).expect("mkdir");
+        write_gateway_config(&base.join("config.toml"));
+        write_gateway_secrets(&base.join("secrets.toml"), "   ");
+        let (code, message) = run_gateway_core().await;
+        assert_eq!(code, 2);
+        assert_eq!(message, "telegram bot token is empty in secrets.toml");
+    }
+
+    #[test]
+    fn build_gateway_completion_request_preserves_shape_and_params() {
+        let model = "test-model";
+        let system_prompt = "system prompt";
+        let sender_id = 42;
+        let chat_id = "chat-1";
+        let dm_policy = "pairing";
+        let text_with_history = "message and history";
+
+        let (request, turn_input) = build_gateway_completion_request(
+            model,
+            system_prompt,
+            sender_id,
+            chat_id,
+            dm_policy,
+            text_with_history,
+        );
+
+        let expected_turn_input =
+            compose_turn_input(sender_id, chat_id, dm_policy, text_with_history);
+        assert_eq!(turn_input, expected_turn_input);
+        assert_eq!(request.model, model);
+        assert_eq!(request.messages.len(), 2);
+        assert!(matches!(request.messages[0].role, Role::System));
+        assert!(matches!(request.messages[1].role, Role::User));
+        assert_eq!(request.messages[0].text(), system_prompt);
+        assert_eq!(request.messages[1].text(), expected_turn_input);
+        assert_eq!(request.max_tokens, Some(4096));
+        assert_eq!(request.temperature, Some(0.7));
+        assert!(!request.stream);
+    }
 }
