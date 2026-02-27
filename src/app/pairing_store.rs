@@ -1,9 +1,15 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use rand::RngCore;
 
-use crate::domain::{
-    PairingFile, TelegramPendingPairing, approve_pairing_code as approve_pairing_payload,
+use crate::{
+    domain::{
+        PairingFile, TelegramPendingPairing, approve_pairing_code as approve_pairing_payload,
+    },
+    kernel::PairingStorePort,
 };
 
 fn write_private_file(path: &Path, content: &str) -> Result<(), String> {
@@ -76,6 +82,35 @@ pub(super) fn approve_pairing_code(path: &Path, code: &str) -> Result<Option<i64
     }
     save_pairing_file(path, &payload)?;
     Ok(approved)
+}
+
+pub struct FilePairingStore {
+    path: PathBuf,
+}
+
+impl FilePairingStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl PairingStorePort for FilePairingStore {
+    fn is_sender_approved(&self, sender_id: i64) -> Result<bool, String> {
+        let payload = load_pairing_file(self.path())?;
+        Ok(payload.telegram.approved_ids.contains(&sender_id))
+    }
+
+    fn get_or_create_pending_pairing_code(
+        &self,
+        sender_id: i64,
+        chat_id: &str,
+    ) -> Result<String, String> {
+        get_or_create_pending_pairing_code(self.path(), sender_id, chat_id)
+    }
 }
 
 #[cfg(test)]

@@ -22,7 +22,8 @@ use crate::{
     },
     kernel::{
         ChannelPort, CompletionRequest, DriverConfig, LlmDriver, Message as LlmMessage,
-        SecurityPolicyPort, TelegramChannelPort, TelegramSecurityPolicy, create_driver,
+        PairingStorePort, SecurityPolicyPort, SystemPromptPort, TelegramChannelPort,
+        TelegramSecurityPolicy, ToolRegistryPort, ToolSpec, ToolsPayload, create_driver,
     },
     tui::run_gateway_tui,
 };
@@ -37,7 +38,7 @@ use super::{
         keep_recent_tokens_for_window, resolve_context_window,
     },
     oauth::{resolve_oauth_access_token, run_auth_login_for_tui},
-    pairing_store::load_pairing_file,
+    pairing_store::{FilePairingStore, load_pairing_file},
     run_pairing_approve,
     skills::load_profile_skills,
 };
@@ -170,29 +171,505 @@ fn build_gateway_completion_request(
     (request, turn_input)
 }
 
-struct GatewayKernelState {
-    driver: Arc<dyn LlmDriver>,
-    model: String,
-    system_prompt: String,
-    security_policy: TelegramSecurityPolicy,
-    memory_store: Option<SqliteMemoryStore>,
+struct ConversationTurn {
+    sender_id: i64,
+    sender_text_id: String,
+    chat_id: String,
+    text: String,
+    now_epoch_secs: i64,
 }
 
-impl GatewayKernelState {
+struct ConversationTurnResult {
+    blocked: bool,
+    user_notice: Option<String>,
+    reply: Option<String>,
+    logs: Vec<String>,
+    compaction_notice: Option<String>,
+}
+
+struct StaticSystemPrompt {
+    content: String,
+}
+
+impl StaticSystemPrompt {
+    fn new(content: String) -> Self {
+        Self { content }
+    }
+}
+
+impl SystemPromptPort for StaticSystemPrompt {
+    fn system_prompt(&self) -> &str {
+        &self.content
+    }
+}
+
+struct SkillToolRegistry {
+    tools: Vec<ToolSpec>,
+}
+
+impl SkillToolRegistry {
+    fn from_skills(skills: &[super::skills::SkillDescriptor]) -> Self {
+        let tools = skills
+            .iter()
+            .map(|skill| {
+                ToolSpec::new(
+                    format!("skill_{}", skill.name.replace('-', "_")),
+                    format!(
+                        "Run skill {} (version {}, source {}).",
+                        skill.name, skill.version, skill.source
+                    ),
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "input": {
+                                "type": "string",
+                                "description": format!("Input for skill {}", skill.name)
+                            }
+                        },
+                        "required": ["input"]
+                    }),
+                )
+            })
+            .collect();
+        Self { tools }
+    }
+}
+
+impl ToolRegistryPort for SkillToolRegistry {
+    fn tools_for_message(
+        &self,
+        _sender_id: i64,
+        _sender_text_id: &str,
+        _chat_id: &str,
+        _text: &str,
+    ) -> ToolsPayload {
+        ToolsPayload::new(self.tools.clone())
+    }
+}
+
+struct ConversationKernel {
+    driver: Arc<dyn LlmDriver>,
+    model: String,
+    prompt: Arc<dyn SystemPromptPort>,
+    security_policy: Arc<dyn SecurityPolicyPort>,
+    tool_registry: Arc<dyn ToolRegistryPort>,
+    memory_store: Option<SqliteMemoryStore>,
+    pairing_path: PathBuf,
+    dm_policy: String,
+}
+
+impl ConversationKernel {
+    async fn handle_turn(&mut self, turn: ConversationTurn) -> ConversationTurnResult {
+        let decision = self.security_policy.evaluate_sender(
+            turn.sender_id,
+            &turn.sender_text_id,
+            &turn.chat_id,
+        );
+
+        match decision {
+            Ok(access) => {
+                if !access.allowed {
+                    let mut logs = Vec::new();
+                    if let Some(event_log) = access.event_log {
+                        logs.push(event_log);
+                    }
+                    return ConversationTurnResult {
+                        blocked: true,
+                        user_notice: access.user_notice,
+                        reply: None,
+                        logs,
+                        compaction_notice: None,
+                    };
+                }
+            }
+            Err(err) => {
+                return ConversationTurnResult {
+                    blocked: true,
+                    user_notice: None,
+                    reply: None,
+                    logs: vec![format!("security policy error: {err}")],
+                    compaction_notice: None,
+                };
+            }
+        }
+
+        if let Some(control_command) = parse_gateway_control_command(&turn.text) {
+            let reply = match control_command {
+                GatewayControlCommand::PairingList => match load_pairing_file(&self.pairing_path) {
+                    Ok(payload) => format_pairing_pending_lines(&payload),
+                    Err(err) => format!("failed to load pairing requests: {err}"),
+                },
+                GatewayControlCommand::PairingApprove(code) => {
+                    let (_, message) = run_pairing_approve(&code);
+                    message
+                }
+                GatewayControlCommand::ModelSet(_) => {
+                    "model switch is available in gateway tui (`:model set <name>`).".to_string()
+                }
+                GatewayControlCommand::AuthLogin => {
+                    let (code, lines) = run_auth_login_for_tui().await;
+                    if code == 0 {
+                        "oauth login succeeded".to_string()
+                    } else {
+                        lines
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| "oauth login failed".to_string())
+                    }
+                }
+                GatewayControlCommand::Status => {
+                    let context_window = resolve_context_window(&self.model);
+                    let thread_id = format!("tg:chat:{}", turn.chat_id);
+                    match &self.memory_store {
+                        Some(store) => match store.thread_status(&thread_id, context_window) {
+                            Ok(snapshot) => format!(
+                                "status\nthread={}\ninput_tokens={}\noutput_tokens={}\ntotal_tokens={}\ncontext_window={}\npressure={} ({:.1}%)\ncompactions={}",
+                                thread_id,
+                                snapshot.input_tokens,
+                                snapshot.output_tokens,
+                                snapshot.total_tokens,
+                                snapshot.context_window,
+                                snapshot.pressure_label,
+                                snapshot.pressure_percent,
+                                snapshot.compaction_count,
+                            ),
+                            Err(err) => format!("status unavailable: {err}"),
+                        },
+                        None => "memory is disabled".to_string(),
+                    }
+                }
+            };
+
+            return ConversationTurnResult {
+                blocked: false,
+                user_notice: None,
+                reply: Some(reply),
+                logs: Vec::new(),
+                compaction_notice: None,
+            };
+        }
+
+        let mut logs = vec![format!(
+            "incoming from {}: {}",
+            turn.sender_text_id, turn.text
+        )];
+        logs.push("model request started".to_string());
+        let prompt_started = std::time::Instant::now();
+
+        let thread_id = if let Some(store) = &self.memory_store {
+            match store.get_or_create_thread(
+                &turn.sender_text_id,
+                "telegram",
+                &turn.chat_id,
+                turn.now_epoch_secs,
+            ) {
+                Ok(thread) => Some(thread.thread_id),
+                Err(err) => {
+                    logs.push(format!("memory disabled for this turn: {err}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let context_window = resolve_context_window(&self.model);
+        let keep_recent = keep_recent_tokens_for_window(context_window);
+
+        let history_slice = if let (Some(store), Some(tid)) = (&self.memory_store, &thread_id) {
+            store.load_history_slice(tid, keep_recent).ok()
+        } else {
+            None
+        };
+
+        let text_with_history = build_turn_text_with_history(
+            history_slice.as_ref(),
+            &turn.text,
+            self.prompt.system_prompt(),
+            context_window,
+        );
+
+        let (request, turn_input) = build_gateway_completion_request(
+            &self.model,
+            self.prompt.system_prompt(),
+            turn.sender_id,
+            &turn.chat_id,
+            &self.dm_policy,
+            &text_with_history,
+        );
+
+        if let (Some(store), Some(tid)) = (&self.memory_store, &thread_id) {
+            let _ = store.insert_message(tid, "user", &turn.text, false, None, turn.now_epoch_secs);
+        }
+
+        let tools_payload = self.tool_registry.tools_for_message(
+            turn.sender_id,
+            &turn.sender_text_id,
+            &turn.chat_id,
+            &turn.text,
+        );
+        let tools_opt = if tools_payload.is_empty() {
+            None
+        } else {
+            Some(&tools_payload)
+        };
+
+        let (reply, prompt_tokens, completion_tokens) =
+            match self.driver.complete(&request, tools_opt).await {
+                Ok(response) => (
+                    response.text().to_string(),
+                    response.usage.prompt_tokens,
+                    response.usage.completion_tokens,
+                ),
+                Err(err) => {
+                    logs.push(err.to_string());
+                    ("model request failed".to_string(), 0, 0)
+                }
+            };
+
+        let mut compaction_notice = None;
+        if let (Some(store), Some(tid)) = (&self.memory_store, &thread_id) {
+            let _ = store.insert_message(tid, "assistant", &reply, false, None, now_epoch_secs());
+            let estimated_input = estimate_tokens(self.prompt.system_prompt())
+                .saturating_add(estimate_tokens(&turn_input));
+            let _ = store.update_usage(
+                tid,
+                estimated_input,
+                prompt_tokens,
+                completion_tokens,
+                now_epoch_secs(),
+            );
+            let keep_recent = keep_recent_tokens_for_window(resolve_context_window(&self.model));
+            let context_window = resolve_context_window(&self.model);
+            let summarizer_driver = Arc::clone(&self.driver);
+            let summarizer_model = self.model.clone();
+            let compact_result = store.compact_thread_if_needed(
+                tid,
+                keep_recent,
+                context_window,
+                &CompactConfig::default(),
+                move |source| {
+                    block_in_place(|| {
+                        let request = CompletionRequest {
+                            model: summarizer_model.clone(),
+                            messages: vec![
+                                LlmMessage::system("You summarize older conversation history for compaction. Preserve user preferences, decisions, unresolved tasks, and critical facts in concise bullet points.".to_string()),
+                                LlmMessage::user(source.to_string()),
+                            ],
+                            max_tokens: Some(1024),
+                            temperature: Some(0.2),
+                            stream: false,
+                        };
+
+                        match Handle::current().block_on(async {
+                            summarizer_driver.complete(&request, None).await
+                        }) {
+                            Ok(response) => Ok(response.text().to_string()),
+                            Err(err) => Err(format!("summarizer unavailable: {err}")),
+                        }
+                    })
+                },
+            );
+
+            match compact_result {
+                Ok(true) => {
+                    logs.push(format!("compaction applied for thread {tid}"));
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    logs.push(format!(
+                        "compaction failed for thread {tid}: {err}; will retry next turn"
+                    ));
+                    compaction_notice = Some(
+                        "memory compaction failed this turn. I will retry automatically on your next message."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+
+        let prompt_elapsed_ms = prompt_started.elapsed().as_millis();
+        logs.push(format!("model request finished in {prompt_elapsed_ms}ms"));
+        logs.push(format!(
+            "reply to {}: {}",
+            turn.sender_text_id,
+            reply.replace('\n', " ")
+        ));
+
+        ConversationTurnResult {
+            blocked: false,
+            user_notice: None,
+            reply: Some(reply),
+            logs,
+            compaction_notice,
+        }
+    }
+}
+
+struct TelegramGatewayAdapter {
+    bot: Bot,
+    pairing_path: PathBuf,
+    log_tx: mpsc::Sender<String>,
+    control_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+    shutdown_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+}
+
+impl TelegramGatewayAdapter {
     fn new(
-        driver: Arc<dyn LlmDriver>,
-        model: String,
-        system_prompt: String,
-        security_policy: TelegramSecurityPolicy,
-        memory_store: Option<SqliteMemoryStore>,
+        bot: Bot,
+        pairing_path: PathBuf,
+        log_tx: mpsc::Sender<String>,
+        control_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+        shutdown_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
     ) -> Self {
         Self {
-            driver,
-            model,
-            system_prompt,
-            security_policy,
-            memory_store,
+            bot,
+            pairing_path,
+            log_tx,
+            control_rx,
+            shutdown_rx,
         }
+    }
+
+    async fn run(self, kernel_state: Arc<tokio::sync::Mutex<ConversationKernel>>) {
+        let TelegramGatewayAdapter {
+            bot,
+            pairing_path,
+            log_tx,
+            mut control_rx,
+            mut shutdown_rx,
+        } = self;
+
+        let kernel_for_bot = Arc::clone(&kernel_state);
+        let kernel_for_control = Arc::clone(&kernel_state);
+
+        let control_logs = log_tx.clone();
+        let control_pairing_path = pairing_path.clone();
+        let control_task = tokio::spawn(async move {
+            while let Some(command) = control_rx.recv().await {
+                match parse_gateway_control_command(&command) {
+                    Some(GatewayControlCommand::PairingList) => {
+                        match load_pairing_file(&control_pairing_path) {
+                            Ok(payload) => {
+                                let _ = control_logs.send(format!(
+                                    "pairing pending:\n{}",
+                                    format_pairing_pending_lines(&payload)
+                                ));
+                            }
+                            Err(err) => {
+                                let _ = control_logs
+                                    .send(format!("failed to load pairing requests: {err}"));
+                            }
+                        }
+                    }
+                    Some(GatewayControlCommand::PairingApprove(code)) => {
+                        let (_, message) = run_pairing_approve(&code);
+                        let _ = control_logs.send(message);
+                    }
+                    Some(GatewayControlCommand::ModelSet(next_model)) => {
+                        let mut guard = kernel_for_control.lock().await;
+                        guard.model = next_model.clone();
+                        let _ = control_logs.send(format!("model switched to {next_model}"));
+                    }
+                    Some(GatewayControlCommand::AuthLogin) => {
+                        let (code, lines) = run_auth_login_for_tui().await;
+                        for line in lines {
+                            let _ = control_logs.send(line);
+                        }
+                        if code == 0 {
+                            let _ = control_logs.send("oauth login succeeded".to_string());
+                        }
+                    }
+                    Some(GatewayControlCommand::Status) => {
+                        let _ = control_logs
+                            .send("status is available via telegram /status command".to_string());
+                    }
+                    None => {
+                        let _ = control_logs.send(format_unknown_control_command(&command));
+                    }
+                }
+            }
+        });
+
+        let bot_logs = log_tx.clone();
+        let mut bot_task = tokio::spawn(async move {
+            teloxide::repl(bot, move |bot: Bot, msg: TgMessage| {
+                let tx = bot_logs.clone();
+                let kernel = Arc::clone(&kernel_for_bot);
+                async move {
+                    let Some(text) = msg.text() else {
+                        let _ = tx.send("ignored non-text message".to_string());
+                        return respond(());
+                    };
+
+                    let sender_text_id = msg
+                        .from
+                        .as_ref()
+                        .map(|user| user.id.0.to_string())
+                        .unwrap_or_else(|| "unknown".to_string());
+
+                    let sender_id = match sender_text_id.parse::<i64>() {
+                        Ok(value) => value,
+                        Err(_) => {
+                            let _ = tx.send("blocked message from unknown sender".to_string());
+                            return respond(());
+                        }
+                    };
+
+                    let typing_task = tokio::spawn(run_typing_loop(bot.clone(), msg.chat.id));
+                    let turn = ConversationTurn {
+                        sender_id,
+                        sender_text_id: sender_text_id.clone(),
+                        chat_id: msg.chat.id.to_string(),
+                        text: text.to_string(),
+                        now_epoch_secs: now_epoch_secs(),
+                    };
+                    let result = {
+                        let mut guard = kernel.lock().await;
+                        guard.handle_turn(turn).await
+                    };
+                    typing_task.abort();
+
+                    for line in result.logs {
+                        let _ = tx.send(line);
+                    }
+
+                    if result.blocked {
+                        if let Some(notice) = result.user_notice {
+                            let _ = bot.send_message(msg.chat.id, notice).await;
+                        }
+                        return respond(());
+                    }
+
+                    if let Some(notice) = result.compaction_notice {
+                        let _ = bot
+                            .send_message(msg.chat.id, render_telegram_html(&notice))
+                            .parse_mode(ParseMode::Html)
+                            .await;
+                    }
+
+                    if let Some(reply) = result.reply
+                        && let Err(err) = bot
+                            .send_message(msg.chat.id, render_telegram_html(&reply))
+                            .parse_mode(ParseMode::Html)
+                            .await
+                    {
+                        let _ = tx.send(format!("send failed: {err}"));
+                    }
+
+                    respond(())
+                }
+            })
+            .await;
+        });
+
+        tokio::select! {
+            _ = shutdown_rx.recv() => {}
+            _ = &mut bot_task => {}
+        }
+
+        bot_task.abort();
+        control_task.abort();
     }
 }
 
@@ -326,8 +803,8 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
         }
     });
 
-    let (control_tx, mut control_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let stdin_reader = thread::spawn(move || {
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
@@ -344,10 +821,16 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
     });
 
     let channel_name = TelegramChannelPort::new().channel_name().to_string();
+    let pairing_store = if dm_policy_value.trim() == "pairing" {
+        let path = PathBuf::from(&config.telegram.pairing_store_path);
+        Some(Arc::new(FilePairingStore::new(path)) as Arc<dyn PairingStorePort>)
+    } else {
+        None
+    };
     let security_policy = TelegramSecurityPolicy::new(
         dm_policy_value.clone(),
         allowlist_users.clone(),
-        pairing_path.clone(),
+        pairing_store,
     );
     let memory_store = match SqliteMemoryStore::open_default() {
         Ok(store) => {
@@ -400,15 +883,27 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
         }
     };
 
-    let kernel_state = Arc::new(tokio::sync::Mutex::new(GatewayKernelState::new(
+    let prompt_plugin: Arc<dyn SystemPromptPort> =
+        Arc::new(StaticSystemPrompt::new(profile_system_prompt));
+    let policy_plugin: Arc<dyn SecurityPolicyPort> = Arc::new(security_policy);
+    let tools_plugin: Arc<dyn ToolRegistryPort> = match load_profile_skills(&profile_dir) {
+        Ok(skills) => Arc::new(SkillToolRegistry::from_skills(&skills)),
+        Err(err) => {
+            let _ = log_tx.send(format!("tool registry discovery warning: {err}"));
+            Arc::new(SkillToolRegistry::from_skills(&[]))
+        }
+    };
+
+    let kernel_state = Arc::new(tokio::sync::Mutex::new(ConversationKernel {
         driver,
-        model.clone(),
-        profile_system_prompt,
-        security_policy,
+        model: model.clone(),
+        prompt: prompt_plugin,
+        security_policy: policy_plugin,
+        tool_registry: tools_plugin,
         memory_store,
-    )));
-    let kernel_for_bot = Arc::clone(&kernel_state);
-    let kernel_for_control = Arc::clone(&kernel_state);
+        pairing_path: pairing_path.clone(),
+        dm_policy: dm_policy_value.clone(),
+    }));
     let bot = Bot::new(secrets.telegram.bot_token);
     let _ = log_tx.send(format_gateway_started_log(
         &provider_name,
@@ -416,326 +911,14 @@ pub(super) async fn run_gateway_core() -> (i32, String) {
         &channel_name,
     ));
 
-    let control_logs = log_tx.clone();
-    let control_pairing_path = pairing_path.clone();
-    let control_task = tokio::spawn(async move {
-        while let Some(command) = control_rx.recv().await {
-            match parse_gateway_control_command(&command) {
-                Some(GatewayControlCommand::PairingList) => {
-                    match load_pairing_file(&control_pairing_path) {
-                        Ok(payload) => {
-                            let _ = control_logs.send(format!(
-                                "pairing pending:\n{}",
-                                format_pairing_pending_lines(&payload)
-                            ));
-                        }
-                        Err(err) => {
-                            let _ = control_logs
-                                .send(format!("failed to load pairing requests: {err}"));
-                        }
-                    }
-                }
-                Some(GatewayControlCommand::PairingApprove(code)) => {
-                    let (_, message) = run_pairing_approve(&code);
-                    let _ = control_logs.send(message);
-                }
-                Some(GatewayControlCommand::ModelSet(next_model)) => {
-                    let mut guard = kernel_for_control.lock().await;
-                    guard.model = next_model.clone();
-                    let _ = control_logs.send(format!("model switched to {next_model}"));
-                }
-                Some(GatewayControlCommand::AuthLogin) => {
-                    let (code, lines) = run_auth_login_for_tui().await;
-                    for line in lines {
-                        let _ = control_logs.send(line);
-                    }
-                    if code == 0 {
-                        let _ = control_logs.send("oauth login succeeded".to_string());
-                    }
-                }
-                Some(GatewayControlCommand::Status) => {
-                    let _ = control_logs
-                        .send("status is available via telegram /status command".to_string());
-                }
-                None => {
-                    let _ = control_logs.send(format_unknown_control_command(&command));
-                }
-            }
-        }
-    });
-
-    let bot_logs = log_tx.clone();
-    let pairing_path_for_bot = pairing_path.clone();
-    let mut bot_task = tokio::spawn(async move {
-        teloxide::repl(bot, move |bot: Bot, msg: TgMessage| {
-            let tx = bot_logs.clone();
-            let kernel = Arc::clone(&kernel_for_bot);
-            let pairing_path = pairing_path_for_bot.clone();
-            async move {
-                let Some(text) = msg.text() else {
-                    let _ = tx.send("ignored non-text message".to_string());
-                    return respond(());
-                };
-
-                let from_id = msg
-                    .from
-                    .as_ref()
-                    .map(|user| user.id.0.to_string())
-                    .unwrap_or_else(|| "unknown".to_string());
-
-                let sender_id = match from_id.parse::<i64>() {
-                    Ok(value) => value,
-                    Err(_) => {
-                        let _ = tx.send("blocked message from unknown sender".to_string());
-                        return respond(());
-                    }
-                };
-
-                let decision = {
-                    let guard = kernel.lock().await;
-                    guard
-                        .security_policy
-                        .evaluate_sender(sender_id, &from_id, &msg.chat.id.to_string())
-                };
-
-                match decision {
-                    Ok(access) => {
-                        if !access.allowed {
-                            if let Some(notice) = access.user_notice {
-                                let _ = bot.send_message(msg.chat.id, notice).await;
-                            }
-                            if let Some(event_log) = access.event_log {
-                                let _ = tx.send(event_log);
-                            }
-                            return respond(());
-                        }
-                    }
-                    Err(err) => {
-                        let _ = tx.send(format!("security policy error: {err}"));
-                        return respond(());
-                    }
-                }
-
-                if let Some(control_command) = parse_gateway_control_command(text) {
-                    let reply = match control_command {
-                        GatewayControlCommand::PairingList => match load_pairing_file(&pairing_path) {
-                            Ok(payload) => format_pairing_pending_lines(&payload),
-                            Err(err) => format!("failed to load pairing requests: {err}"),
-                        },
-                        GatewayControlCommand::PairingApprove(code) => {
-                            let (_, message) = run_pairing_approve(&code);
-                            message
-                        }
-                        GatewayControlCommand::ModelSet(_) => {
-                            "model switch is available in gateway tui (`:model set <name>`).".to_string()
-                        }
-                        GatewayControlCommand::AuthLogin => {
-                            let (code, lines) = run_auth_login_for_tui().await;
-                            if code == 0 {
-                                "oauth login succeeded".to_string()
-                            } else {
-                                lines.last().cloned().unwrap_or_else(|| "oauth login failed".to_string())
-                            }
-                        }
-                        GatewayControlCommand::Status => {
-                            let guard = kernel.lock().await;
-                            let context_window = resolve_context_window(&guard.model);
-                            let thread_id = format!("tg:chat:{}", msg.chat.id);
-                            match &guard.memory_store {
-                                Some(store) => match store.thread_status(&thread_id, context_window) {
-                                    Ok(snapshot) => format!(
-                                        "status\nthread={}\ninput_tokens={}\noutput_tokens={}\ntotal_tokens={}\ncontext_window={}\npressure={} ({:.1}%)\ncompactions={}",
-                                        thread_id,
-                                        snapshot.input_tokens,
-                                        snapshot.output_tokens,
-                                        snapshot.total_tokens,
-                                        snapshot.context_window,
-                                        snapshot.pressure_label,
-                                        snapshot.pressure_percent,
-                                        snapshot.compaction_count,
-                                    ),
-                                    Err(err) => format!("status unavailable: {err}"),
-                                },
-                                None => "memory is disabled".to_string(),
-                            }
-                        }
-                    };
-                    let _ = bot
-                        .send_message(msg.chat.id, render_telegram_html(&reply))
-                        .parse_mode(ParseMode::Html)
-                        .await;
-                    return respond(());
-                }
-
-                let _ = tx.send(format!("incoming from {from_id}: {text}"));
-
-                let typing_task = tokio::spawn(run_typing_loop(bot.clone(), msg.chat.id));
-                let _ = tx.send("model request started".to_string());
-                let prompt_started = std::time::Instant::now();
-
-                let now = now_epoch_secs();
-                let thread_id = {
-                    let guard = kernel.lock().await;
-                    if let Some(store) = &guard.memory_store {
-                        match store.get_or_create_thread(&from_id, "telegram", &msg.chat.id.to_string(), now)
-                        {
-                            Ok(thread) => Some(thread.thread_id),
-                            Err(err) => {
-                                let _ = tx.send(format!("memory disabled for this turn: {err}"));
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    }
-                };
-
-                let (reply, prompt_tokens, completion_tokens, turn_input) = {
-                    let guard = kernel.lock().await;
-                    let context_window = resolve_context_window(&guard.model);
-                    let keep_recent = keep_recent_tokens_for_window(context_window);
-
-                    let history_slice = if let (Some(store), Some(tid)) = (&guard.memory_store, &thread_id) {
-                        store.load_history_slice(tid, keep_recent).ok()
-                    } else {
-                        None
-                    };
-
-                    let text_with_history = build_turn_text_with_history(
-                        history_slice.as_ref(),
-                        text,
-                        &guard.system_prompt,
-                        context_window,
-                    );
-
-                    let (request, turn_input) = build_gateway_completion_request(
-                        &guard.model,
-                        &guard.system_prompt,
-                        sender_id,
-                        &msg.chat.id.to_string(),
-                        &guard.security_policy.dm_policy,
-                        &text_with_history,
-                    );
-
-                    if let (Some(store), Some(tid)) = (&guard.memory_store, &thread_id) {
-                        let _ = store.insert_message(tid, "user", text, false, None, now);
-                    }
-
-                    match guard.driver.complete(&request, None).await {
-                        Ok(response) => (
-                            response.text().to_string(),
-                            response.usage.prompt_tokens,
-                            response.usage.completion_tokens,
-                            turn_input,
-                        ),
-                        Err(err) => {
-                            let _ = tx.send(err.to_string());
-                            (
-                                "model request failed".to_string(),
-                                0,
-                                0,
-                                turn_input,
-                            )
-                        }
-                    }
-                };
-
-                {
-                    let guard = kernel.lock().await;
-                    if let (Some(store), Some(tid)) = (&guard.memory_store, &thread_id) {
-                        let _ = store.insert_message(
-                            tid,
-                            "assistant",
-                            &reply,
-                            false,
-                            None,
-                            now_epoch_secs(),
-                        );
-                        let estimated_input = estimate_tokens(&guard.system_prompt)
-                            .saturating_add(estimate_tokens(&turn_input));
-                        let _ = store.update_usage(
-                            tid,
-                            estimated_input,
-                            prompt_tokens,
-                            completion_tokens,
-                            now_epoch_secs(),
-                        );
-                        let keep_recent = keep_recent_tokens_for_window(resolve_context_window(&guard.model));
-                        let context_window = resolve_context_window(&guard.model);
-                        let summarizer_driver = Arc::clone(&guard.driver);
-                        let summarizer_model = guard.model.clone();
-                        let compact_result = store.compact_thread_if_needed(
-                            tid,
-                            keep_recent,
-                            context_window,
-                            &CompactConfig::default(),
-                            move |source| {
-                                block_in_place(|| {
-                                    let request = CompletionRequest {
-                                        model: summarizer_model.clone(),
-                                        messages: vec![
-                                            LlmMessage::system("You summarize older conversation history for compaction. Preserve user preferences, decisions, unresolved tasks, and critical facts in concise bullet points.".to_string()),
-                                            LlmMessage::user(source.to_string()),
-                                        ],
-                                        max_tokens: Some(1024),
-                                        temperature: Some(0.2),
-                                        stream: false,
-                                    };
-
-                                    match Handle::current().block_on(async {
-                                        summarizer_driver.complete(&request, None).await
-                                    }) {
-                                        Ok(response) => Ok(response.text().to_string()),
-                                        Err(err) => Err(format!("summarizer unavailable: {err}")),
-                                    }
-                                })
-                            },
-                        );
-
-                        match compact_result {
-                            Ok(true) => {
-                                let _ = tx.send(format!("compaction applied for thread {tid}"));
-                            }
-                            Ok(false) => {}
-                            Err(err) => {
-                                let _ = tx.send(format!(
-                                    "compaction failed for thread {tid}: {err}; will retry next turn"
-                                ));
-                                let notice = "memory compaction failed this turn. I will retry automatically on your next message.";
-                                let _ = bot
-                                    .send_message(msg.chat.id, render_telegram_html(notice))
-                                    .parse_mode(ParseMode::Html)
-                                    .await;
-                            }
-                        }
-                    }
-                }
-
-                let prompt_elapsed_ms = prompt_started.elapsed().as_millis();
-                let _ = tx.send(format!("model request finished in {prompt_elapsed_ms}ms"));
-                typing_task.abort();
-
-                let _ = tx.send(format!("reply to {from_id}: {}", reply.replace('\n', " ")));
-                if let Err(err) = bot
-                    .send_message(msg.chat.id, render_telegram_html(&reply))
-                    .parse_mode(ParseMode::Html)
-                    .await
-                {
-                    let _ = tx.send(format!("send failed: {err}"));
-                }
-                respond(())
-            }
-        })
-        .await;
-    });
-
-    tokio::select! {
-        _ = shutdown_rx.recv() => {}
-        _ = &mut bot_task => {}
-    }
-
-    bot_task.abort();
-    control_task.abort();
+    let adapter = TelegramGatewayAdapter::new(
+        bot,
+        pairing_path.clone(),
+        log_tx.clone(),
+        control_rx,
+        shutdown_rx,
+    );
+    adapter.run(kernel_state).await;
 
     drop(log_tx);
     let _ = stdin_reader.join();

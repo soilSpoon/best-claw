@@ -1,26 +1,24 @@
-use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::app::pairing_store::{get_or_create_pending_pairing_code, load_pairing_file};
-
-use super::{AccessDecision, SecurityPolicyPort};
+use super::{AccessDecision, PairingStorePort, SecurityPolicyPort};
 
 pub struct TelegramSecurityPolicy {
     pub dm_policy: String,
     pub allowlist_users: Vec<String>,
-    pub pairing_path: PathBuf,
+    pub pairing_store: Option<Arc<dyn PairingStorePort>>,
 }
 
 impl TelegramSecurityPolicy {
-    pub fn new(dm_policy: String, allowlist_users: Vec<String>, pairing_path: PathBuf) -> Self {
+    pub fn new(
+        dm_policy: String,
+        allowlist_users: Vec<String>,
+        pairing_store: Option<Arc<dyn PairingStorePort>>,
+    ) -> Self {
         Self {
             dm_policy,
             allowlist_users,
-            pairing_path,
+            pairing_store,
         }
-    }
-
-    fn pairing_path(&self) -> &Path {
-        &self.pairing_path
     }
 }
 
@@ -32,14 +30,21 @@ impl SecurityPolicyPort for TelegramSecurityPolicy {
         chat_id: &str,
     ) -> Result<AccessDecision, String> {
         let sender_allowed = if self.dm_policy.trim() == "pairing" {
-            let payload = load_pairing_file(self.pairing_path())?;
-            payload.telegram.approved_ids.contains(&sender_id)
+            let store = self
+                .pairing_store
+                .as_ref()
+                .ok_or_else(|| "pairing store not configured for pairing dm_policy".to_string())?;
+            store.is_sender_approved(sender_id)?
         } else {
             self.allowlist_users.iter().any(|id| id == sender_text_id)
         };
 
         if !sender_allowed && self.dm_policy.trim() == "pairing" {
-            let code = get_or_create_pending_pairing_code(self.pairing_path(), sender_id, chat_id)?;
+            let store = self
+                .pairing_store
+                .as_ref()
+                .ok_or_else(|| "pairing store not configured for pairing dm_policy".to_string())?;
+            let code = store.get_or_create_pending_pairing_code(sender_id, chat_id)?;
             let notice = format!(
                 "best-claw: 아직 승인되지 않았어요.\n\nYour Telegram user id: {sender_id}\nPairing code: {code}\n\n관리자에게 아래 명령으로 승인 요청하세요:\nbest-claw pairing approve {code}"
             );
@@ -73,10 +78,11 @@ mod tests {
     use std::{
         fs,
         path::PathBuf,
+        sync::Arc,
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use crate::kernel::SecurityPolicyPort;
+    use crate::{app::pairing_store::FilePairingStore, kernel::SecurityPolicyPort};
 
     use super::TelegramSecurityPolicy;
 
@@ -92,7 +98,8 @@ mod tests {
     }
 
     fn pairing_policy(path: PathBuf) -> TelegramSecurityPolicy {
-        TelegramSecurityPolicy::new("pairing".to_string(), Vec::new(), path)
+        let store = FilePairingStore::new(path);
+        TelegramSecurityPolicy::new("pairing".to_string(), Vec::new(), Some(Arc::new(store)))
     }
 
     #[test]
@@ -138,11 +145,10 @@ mod tests {
 
     #[test]
     fn allowlist_mode_blocks_sender_not_on_list() {
-        let path = unique_temp_path("security-allowlist-block");
         let policy = TelegramSecurityPolicy::new(
             "allowlist".to_string(),
             vec!["allowed-user".to_string()],
-            path,
+            None,
         );
 
         let decision = policy
@@ -159,11 +165,10 @@ mod tests {
 
     #[test]
     fn allowlist_mode_allows_sender_on_list() {
-        let path = unique_temp_path("security-allowlist-allow");
         let policy = TelegramSecurityPolicy::new(
             "allowlist".to_string(),
             vec!["allowed-user".to_string()],
-            path,
+            None,
         );
 
         let decision = policy

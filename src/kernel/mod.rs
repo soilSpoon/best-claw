@@ -7,7 +7,7 @@ pub mod security;
 pub use channel::TelegramChannelPort;
 pub use provider::{
     CompletionRequest, CompletionResponse, ContentBlock, DriverConfig, LlmDriver, LlmError,
-    Message, Role, StreamEvent, ToolSpec, create_driver,
+    Message, Role, StreamEvent, ToolSpec, ToolsPayload, create_driver,
 };
 pub use security::TelegramSecurityPolicy;
 
@@ -35,6 +35,30 @@ pub trait SecurityPolicyPort: Send + Sync {
     ) -> Result<AccessDecision, String>;
 }
 
+pub trait PairingStorePort: Send + Sync {
+    fn is_sender_approved(&self, sender_id: i64) -> Result<bool, String>;
+
+    fn get_or_create_pending_pairing_code(
+        &self,
+        sender_id: i64,
+        chat_id: &str,
+    ) -> Result<String, String>;
+}
+
 pub trait ChannelPort: Send + Sync {
     fn channel_name(&self) -> &str;
+}
+
+pub trait SystemPromptPort: Send + Sync {
+    fn system_prompt(&self) -> &str;
+}
+
+pub trait ToolRegistryPort: Send + Sync {
+    fn tools_for_message(
+        &self,
+        sender_id: i64,
+        sender_text_id: &str,
+        chat_id: &str,
+        text: &str,
+    ) -> ToolsPayload;
 }
