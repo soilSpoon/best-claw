@@ -1,5 +1,5 @@
 use crate::{
-    kernel::CompletionRequest,
+    kernel::{CompletionRequest, MemoryHistorySlice},
     runtime::memory::{HistorySlice, build_turn_text_with_history, resolve_context_window},
 };
 
@@ -10,7 +10,7 @@ pub(crate) struct PromptBuildInput<'a> {
     pub system_prompt: &'a str,
     pub dm_policy: &'a str,
     pub turn: &'a ConversationTurn,
-    pub history_slice: Option<&'a HistorySlice>,
+    pub history_slice: Option<&'a MemoryHistorySlice>,
 }
 
 pub(crate) struct PromptBuildOutput {
@@ -21,8 +21,12 @@ pub(crate) struct PromptBuildOutput {
 
 pub(crate) fn build_prompt(input: PromptBuildInput<'_>) -> PromptBuildOutput {
     let context_window = resolve_context_window(input.model);
+    let history_slice = input.history_slice.map(|slice| HistorySlice {
+        summary: slice.summary.clone(),
+        recent: slice.recent.clone(),
+    });
     let text_with_history = build_turn_text_with_history(
-        input.history_slice,
+        history_slice.as_ref(),
         &input.turn.text,
         input.system_prompt,
         context_window,

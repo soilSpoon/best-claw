@@ -1,14 +1,11 @@
 use crate::{
     core::{
         gateway_control::GatewayControlCommand,
-        session::{Session, SessionKey},
+        session::{Session, SessionKey, SessionStore},
     },
     extensions::telegram_gateway::parse_gateway_control_command,
-    kernel::SecurityPolicyPort,
-    runtime::{
-        gateway_context::GatewayRuntimeContext,
-        memory::{SqliteMemoryStore, resolve_context_window},
-    },
+    kernel::{MemoryStorePort, ModelConfigPort, PairingControlPort, SecurityPolicyPort},
+    runtime::memory::resolve_context_window,
 };
 
 use serde_json::{Map, Value};
@@ -53,11 +50,11 @@ pub(crate) fn run_security_gate(
 }
 
 fn status_reply(
-    runtime: &GatewayRuntimeContext,
-    memory_store: Option<&SqliteMemoryStore>,
+    model_config: &dyn ModelConfigPort,
+    memory_store: Option<&dyn MemoryStorePort>,
     chat_id: &str,
 ) -> String {
-    let model = runtime.model_config.current_model();
+    let model = model_config.current_model();
     let context_window = resolve_context_window(&model);
     let thread_id = format!("tg:chat:{chat_id}");
     match memory_store {
@@ -80,18 +77,19 @@ fn status_reply(
 }
 
 async fn handle_control_command(
-    runtime: &GatewayRuntimeContext,
-    memory_store: Option<&SqliteMemoryStore>,
+    model_config: &dyn ModelConfigPort,
+    pairing_control: &dyn PairingControlPort,
+    memory_store: Option<&dyn MemoryStorePort>,
     command: GatewayControlCommand,
     chat_id: &str,
 ) -> BasicGatewayControlResult {
-    if let Some(result) = handle_basic_gateway_control(runtime, &command).await {
+    if let Some(result) = handle_basic_gateway_control(model_config, pairing_control, &command).await {
         return result;
     }
 
     match command {
         GatewayControlCommand::Status => {
-            let reply = status_reply(runtime, memory_store, chat_id);
+            let reply = status_reply(model_config, memory_store, chat_id);
             BasicGatewayControlResult {
                 logs: Vec::new(),
                 reply,
@@ -102,7 +100,8 @@ async fn handle_control_command(
 }
 
 pub(crate) async fn run_runtime_control_command(
-    runtime: &GatewayRuntimeContext,
+    model_config: &dyn ModelConfigPort,
+    pairing_control: &dyn PairingControlPort,
     command_text: &str,
 ) -> Option<BasicGatewayControlResult> {
     let command = parse_gateway_control_command(command_text)?;
@@ -111,7 +110,7 @@ pub(crate) async fn run_runtime_control_command(
             logs: vec!["status is available via telegram /status command".to_string()],
             reply: "status is available via telegram /status command".to_string(),
         }),
-        _ => handle_basic_gateway_control(runtime, &command).await,
+        _ => handle_basic_gateway_control(model_config, pairing_control, &command).await,
     }
 }
 
@@ -216,8 +215,10 @@ fn update_gateway_session_for_control(
 }
 
 pub(crate) async fn run_control_routing(
-    runtime: &GatewayRuntimeContext,
-    memory_store: Option<&SqliteMemoryStore>,
+    model_config: &dyn ModelConfigPort,
+    pairing_control: &dyn PairingControlPort,
+    sessions: &dyn SessionStore,
+    memory_store: Option<&dyn MemoryStorePort>,
     turn: &ConversationTurn,
 ) -> Option<ConversationTurnResult> {
     let control_command = parse_gateway_control_command(&turn.text)?;
@@ -229,9 +230,8 @@ pub(crate) async fn run_control_routing(
     );
 
     let session_key = turn_session_key(turn);
-    let store = runtime.sessions();
     let mut session = if should_persist_session {
-        match store.load(&session_key).await {
+        match sessions.load(&session_key).await {
             Ok(Some(existing)) => existing,
             Ok(None) => Session::default(),
             Err(err) => {
@@ -244,7 +244,8 @@ pub(crate) async fn run_control_routing(
     };
 
     let control_result = handle_control_command(
-        runtime,
+        model_config,
+        pairing_control,
         memory_store,
         control_command.clone(),
         &turn.chat_id,
@@ -258,7 +259,7 @@ pub(crate) async fn run_control_routing(
             &control_result,
             turn.now_epoch_secs,
         );
-        if let Err(err) = store.save(session_key, session).await {
+        if let Err(err) = sessions.save(session_key, session).await {
             eprintln!("[session] save failed: {:?}", err);
         }
     }

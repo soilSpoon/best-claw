@@ -24,18 +24,14 @@ impl GatewayAdapterRunner for TestAdapterRunner {
 use crate::core::session::{InMemorySessionStore, SessionKey};
 use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
 use crate::{
+    extensions::skill_tools::SkillToolRegistry,
     kernel::{
         AccessDecision, CompletionRequest, CompletionResponse, LlmDriver, LlmError,
-        ModelConfigPort, PairingControlPort, SecurityPolicyPort, StreamEvent, SystemPromptPort,
-        ToolRegistryPort, ToolSpec, ToolsPayload,
-        conversation::{
-            ConversationKernel, ConversationTurn, GatewayControlPort, SkillToolRegistry,
-        },
+        MemoryStorePort, ModelConfigPort, PairingControlPort, SecurityPolicyPort, StreamEvent,
+        SystemPromptPort, ToolRegistryPort, ToolSpec, ToolsPayload,
+        conversation::{ConversationKernel, ConversationTurn, GatewayControlPort},
     },
-    runtime::{
-        gateway::formatting::format_unknown_control_command,
-        gateway_context::GatewayRuntimeContext, memory::SqliteMemoryStore, skills::SkillDescriptor,
-    },
+    runtime::{gateway::formatting::format_unknown_control_command, memory::SqliteMemoryStore, skills::SkillDescriptor},
 };
 
 fn unique_temp_path(name: &str) -> PathBuf {
@@ -254,12 +250,45 @@ impl PairingControlPort for TestPairingControl {
     }
 }
 
-fn runtime_context(model: &str, pairing_path: PathBuf, dm_policy: &str) -> GatewayRuntimeContext {
-    GatewayRuntimeContext {
-        model_config: Arc::new(TestModelConfig::new(model)),
-        pairing_control: Arc::new(TestPairingControl { pairing_path }),
+fn model_config_for_test(model: &str) -> Arc<dyn ModelConfigPort> {
+    Arc::new(TestModelConfig::new(model))
+}
+
+fn pairing_control_for_test(pairing_path: PathBuf) -> Arc<dyn PairingControlPort> {
+    Arc::new(TestPairingControl { pairing_path })
+}
+
+fn runtime_context(
+    model: &str,
+    pairing_path: PathBuf,
+    dm_policy: &str,
+) -> crate::runtime::gateway_context::GatewayRuntimeContext {
+    crate::runtime::gateway_context::GatewayRuntimeContext {
+        model_config: model_config_for_test(model),
+        pairing_control: pairing_control_for_test(pairing_path),
         dm_policy: dm_policy.to_string(),
         sessions: InMemorySessionStore::shared(),
+    }
+}
+
+fn kernel_no_memory_with_runtime(
+    driver: Arc<dyn LlmDriver>,
+    policy: Arc<dyn SecurityPolicyPort>,
+    tools: Arc<dyn ToolRegistryPort>,
+    runtime: crate::runtime::gateway_context::GatewayRuntimeContext,
+) -> ConversationKernel {
+    ConversationKernel {
+        driver,
+        prompt: Arc::new(TestPrompt {
+            text: "system".to_string(),
+        }),
+        security_policy: policy,
+        tool_registry: tools,
+        memory_store: None,
+        model_config: Arc::clone(&runtime.model_config),
+        pairing_control: Arc::clone(&runtime.pairing_control),
+        sessions: runtime.sessions(),
+        dm_policy: runtime.dm_policy.clone(),
     }
 }
 
@@ -467,23 +496,23 @@ fn kernel_no_memory(
     policy: Arc<dyn SecurityPolicyPort>,
     tools: Arc<dyn ToolRegistryPort>,
 ) -> ConversationKernel {
-    kernel_no_memory_with_runtime(
+    kernel_no_memory_with_ports(
         driver,
         policy,
         tools,
-        runtime_context(
-            "gpt-4.1-mini",
-            PathBuf::from("/tmp/pairing.toml"),
-            "pairing",
-        ),
+        model_config_for_test("gpt-4.1-mini"),
+        pairing_control_for_test(PathBuf::from("/tmp/pairing.toml")),
+        "pairing",
     )
 }
 
-fn kernel_no_memory_with_runtime(
+fn kernel_no_memory_with_ports(
     driver: Arc<dyn LlmDriver>,
     policy: Arc<dyn SecurityPolicyPort>,
     tools: Arc<dyn ToolRegistryPort>,
-    runtime: GatewayRuntimeContext,
+    model_config: Arc<dyn ModelConfigPort>,
+    pairing_control: Arc<dyn PairingControlPort>,
+    dm_policy: &str,
 ) -> ConversationKernel {
     ConversationKernel {
         driver,
@@ -493,7 +522,10 @@ fn kernel_no_memory_with_runtime(
         security_policy: policy,
         tool_registry: tools,
         memory_store: None,
-        runtime,
+        model_config,
+        pairing_control,
+        sessions: InMemorySessionStore::shared(),
+        dm_policy: dm_policy.to_string(),
     }
 }
 
@@ -520,12 +552,11 @@ fn kernel_with_memory(
         }),
         security_policy: policy,
         tool_registry: tools,
-        memory_store: Some(memory_store),
-        runtime: runtime_context(
-            "gpt-4.1-mini",
-            PathBuf::from("/tmp/pairing.toml"),
-            "pairing",
-        ),
+        memory_store: Some(Arc::new(memory_store) as Arc<dyn MemoryStorePort>),
+        model_config: model_config_for_test("gpt-4.1-mini"),
+        pairing_control: pairing_control_for_test(PathBuf::from("/tmp/pairing.toml")),
+        sessions: InMemorySessionStore::shared(),
+        dm_policy: "pairing".to_string(),
     }
 }
 

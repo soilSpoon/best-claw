@@ -17,7 +17,9 @@ pub use types::{
     TokenUsage, ToolCall,
 };
 
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
+
+use reqwest::Url;
 
 struct ProviderDefaults {
     base_url: &'static str,
@@ -71,6 +73,52 @@ fn provider_defaults(provider: &str) -> Option<ProviderDefaults> {
     }
 }
 
+fn is_local_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+        }
+        Err(_) => false,
+    }
+}
+
+fn enforce_https_and_ssrf(provider: &str, base_url: &str) -> Result<(), LlmError> {
+    let parsed = Url::parse(base_url).map_err(|err| {
+        LlmError::InvalidBaseUrl(format!(
+            "invalid base_url for provider '{provider}': {err}"
+        ))
+    })?;
+
+    let scheme = parsed.scheme();
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| {
+            LlmError::InvalidBaseUrl(format!(
+                "base_url for provider '{provider}' is missing host"
+            ))
+        })?
+        .to_string();
+
+    if provider != "ollama" && scheme != "https" {
+        return Err(LlmError::InvalidBaseUrl(format!(
+            "provider '{provider}' requires an https base_url (got scheme '{scheme}')"
+        )));
+    }
+
+    if provider != "ollama" && is_local_host(&host) {
+        return Err(LlmError::InvalidBaseUrl(format!(
+            "base_url for provider '{provider}' must not target localhost/private host '{host}'"
+        )));
+    }
+
+    Ok(())
+}
+
 /// Create a driver from configuration.
 pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmError> {
     let defaults = provider_defaults(&config.provider);
@@ -80,6 +128,8 @@ pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmErr
         .clone()
         .or_else(|| defaults.as_ref().map(|d| d.base_url.to_string()))
         .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+
+    enforce_https_and_ssrf(&config.provider, &base_url)?;
 
     let api_key = config.api_key.clone().or_else(|| {
         defaults
@@ -202,6 +252,37 @@ mod tests {
             .with_api_key("explicit-key")
             .with_base_url("https://example.com/v1");
         let driver = create_driver(&config).expect("driver should be created");
+        assert_eq!(driver.provider_name(), "openai-compatible");
+    }
+
+    #[test]
+    fn create_driver_rejects_non_https_for_non_ollama_provider() {
+        let config = DriverConfig::new("openai")
+            .with_api_key("explicit-key")
+            .with_base_url("http://example.com/v1");
+        let err = match create_driver(&config) {
+            Ok(_) => panic!("non-https should fail"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, LlmError::InvalidBaseUrl(message) if message.contains("requires an https")));
+    }
+
+    #[test]
+    fn create_driver_rejects_localhost_for_non_ollama_provider() {
+        let config = DriverConfig::new("openai")
+            .with_api_key("explicit-key")
+            .with_base_url("https://localhost:8443/v1");
+        let err = match create_driver(&config) {
+            Ok(_) => panic!("localhost should fail"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, LlmError::InvalidBaseUrl(message) if message.contains("must not target localhost/private")));
+    }
+
+    #[test]
+    fn create_driver_allows_local_http_for_ollama_provider() {
+        let config = DriverConfig::new("ollama").with_base_url("http://localhost:11434/v1");
+        let driver = create_driver(&config).expect("ollama localhost http should pass");
         assert_eq!(driver.provider_name(), "openai-compatible");
     }
 

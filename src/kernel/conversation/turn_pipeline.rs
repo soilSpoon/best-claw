@@ -1,8 +1,7 @@
 use std::{sync::Arc, time::Instant};
 
-use crate::{
-    kernel::{ContentBlock, LlmDriver, Message, Role, SystemPromptPort, ToolRegistryPort},
-    runtime::memory::SqliteMemoryStore,
+use crate::kernel::{
+    ContentBlock, LlmDriver, MemoryStorePort, Message, Role, SystemPromptPort, ToolRegistryPort,
 };
 
 use super::{ConversationTurn, memory_pipeline, prompt_pipeline, tool_pipeline};
@@ -11,7 +10,7 @@ pub(crate) struct TurnPipelineInput<'a> {
     pub driver: Arc<dyn LlmDriver>,
     pub system_prompt: &'a dyn SystemPromptPort,
     pub tool_registry: &'a dyn ToolRegistryPort,
-    pub memory_store: Option<&'a SqliteMemoryStore>,
+    pub memory_store: Option<&'a dyn MemoryStorePort>,
     pub model: &'a str,
     pub dm_policy: &'a str,
     pub turn: &'a ConversationTurn,

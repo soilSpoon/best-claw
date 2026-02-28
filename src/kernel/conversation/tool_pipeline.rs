@@ -1,6 +1,9 @@
-use crate::kernel::{Message, ToolRegistryPort, ToolsPayload, provider::ToolCall};
+use crate::{
+    extensions::skill_tools::SkillToolRegistry,
+    kernel::{Message, ToolRegistryPort, ToolsPayload, provider::ToolCall},
+};
 
-use super::{ConversationTurn, SkillToolRegistry};
+use super::ConversationTurn;
 
 pub(crate) struct ToolPipelineInput<'a> {
     pub tool_registry: &'a dyn ToolRegistryPort,

@@ -1345,6 +1345,12 @@ mod tests {
     }
 
     #[test]
+    fn oauth_openai_endpoints_are_https_and_pinned_host() {
+        assert!(OPENAI_CODEX_OAUTH_AUTHORIZE_URL.starts_with("https://auth.openai.com/"));
+        assert!(OPENAI_CODEX_OAUTH_TOKEN_URL.starts_with("https://auth.openai.com/"));
+    }
+
+    #[test]
     fn exchange_token_with_client_request_failure_returns_error() {
         let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
         let client = reqwest::Client::new();

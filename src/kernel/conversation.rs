@@ -7,15 +7,12 @@ use async_trait::async_trait;
 use chrono::{Local, Utc};
 
 use crate::{
-    core::{gateway_control::GatewayControlCommand, profile::compose_turn_input},
+    core::{gateway_control::GatewayControlCommand, profile::compose_turn_input, session::SessionStore},
     kernel::{
-        CompletionRequest, LlmDriver, Message as LlmMessage, SecurityPolicyPort, SystemPromptPort,
-        ToolRegistryPort, ToolSpec, ToolsPayload,
+        CompletionRequest, LlmDriver, MemoryStorePort, Message as LlmMessage, ModelConfigPort,
+        PairingControlPort, SecurityPolicyPort, SystemPromptPort, ToolRegistryPort,
     },
-    runtime::{
-        gateway_context::GatewayRuntimeContext, memory::SqliteMemoryStore,
-        oauth::run_auth_login_for_tui, skills::SkillDescriptor,
-    },
+    runtime::oauth::run_auth_login_for_tui,
 };
 
 mod memory_pipeline;
@@ -87,107 +84,16 @@ impl SystemPromptPort for StaticSystemPrompt {
     }
 }
 
-pub(crate) struct SkillToolRegistry {
-    tools: Vec<ToolSpec>,
-    skills: Vec<SkillDescriptor>,
-    skill_bodies: Vec<String>,
-}
-
-impl SkillToolRegistry {
-    pub fn from_skills(skills: &[SkillDescriptor]) -> Self {
-        let mut tools = Vec::new();
-        let mut local_skills = Vec::new();
-        let mut skill_bodies = Vec::new();
-
-        for skill in skills {
-            tools.push(ToolSpec::new(
-                format!("skill_{}", skill.name.replace('-', "_")),
-                format!(
-                    "Run skill {} (version {}, source {}).",
-                    skill.name, skill.version, skill.source
-                ),
-                serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "input": {
-                            "type": "string",
-                            "description": format!("Input for skill {}", skill.name)
-                        }
-                    },
-                    "required": ["input"]
-                }),
-            ));
-
-            local_skills.push(skill.clone());
-            let body = std::fs::read_to_string(&skill.source)
-                .unwrap_or_else(|err| format!("failed loading skill {}: {err}", skill.name));
-            skill_bodies.push(body);
-        }
-
-        Self {
-            tools,
-            skills: local_skills,
-            skill_bodies,
-        }
-    }
-
-    pub(crate) fn execute_skill_call(
-        &self,
-        tool_name: &str,
-        arguments: &serde_json::Value,
-    ) -> String {
-        let Some(idx) = self.tools.iter().position(|tool| tool.name == tool_name) else {
-            return serde_json::json!({
-                "ok": false,
-                "error": format!("unknown skill tool '{tool_name}'")
-            })
-            .to_string();
-        };
-
-        let input = arguments
-            .get("input")
-            .and_then(|value| value.as_str())
-            .unwrap_or_default();
-        let skill = &self.skills[idx];
-        let body = &self.skill_bodies[idx];
-
-        serde_json::json!({
-            "ok": true,
-            "skill": {
-                "name": skill.name,
-                "version": skill.version,
-                "source": skill.source,
-            },
-            "input": input,
-            "content_markdown": body,
-        })
-        .to_string()
-    }
-}
-
-impl ToolRegistryPort for SkillToolRegistry {
-    fn tools_for_message(
-        &self,
-        _sender_id: i64,
-        _sender_text_id: &str,
-        _chat_id: &str,
-        _text: &str,
-    ) -> ToolsPayload {
-        ToolsPayload::new(self.tools.clone())
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
 pub(crate) struct ConversationKernel {
     pub driver: Arc<dyn LlmDriver>,
     pub prompt: Arc<dyn SystemPromptPort>,
     pub security_policy: Arc<dyn SecurityPolicyPort>,
     pub tool_registry: Arc<dyn ToolRegistryPort>,
-    pub memory_store: Option<SqliteMemoryStore>,
-    pub runtime: GatewayRuntimeContext,
+    pub memory_store: Option<Arc<dyn MemoryStorePort>>,
+    pub model_config: Arc<dyn ModelConfigPort>,
+    pub pairing_control: Arc<dyn PairingControlPort>,
+    pub sessions: Arc<dyn SessionStore>,
+    pub dm_policy: String,
 }
 
 #[async_trait]
@@ -208,12 +114,13 @@ pub(crate) struct BasicGatewayControlResult {
 }
 
 pub(crate) async fn handle_basic_gateway_control(
-    runtime: &GatewayRuntimeContext,
+    model_config: &dyn ModelConfigPort,
+    pairing_control: &dyn PairingControlPort,
     command: &GatewayControlCommand,
 ) -> Option<BasicGatewayControlResult> {
     match command {
         GatewayControlCommand::PairingList => {
-            let message = match runtime.pairing_control.list_pending().await {
+            let message = match pairing_control.list_pending().await {
                 Ok(payload) => format!("pairing pending:\n{payload}"),
                 Err(err) => err,
             };
@@ -223,7 +130,7 @@ pub(crate) async fn handle_basic_gateway_control(
             })
         }
         GatewayControlCommand::PairingApprove(code) => {
-            let message = match runtime.pairing_control.approve(code).await {
+            let message = match pairing_control.approve(code).await {
                 Ok(message) => message,
                 Err(err) => err,
             };
@@ -233,7 +140,7 @@ pub(crate) async fn handle_basic_gateway_control(
             })
         }
         GatewayControlCommand::ModelSet(next_model) => {
-            runtime.model_config.update_model(next_model.clone());
+            model_config.update_model(next_model.clone());
             let message = format!("model switched to {next_model}");
             Some(BasicGatewayControlResult {
                 logs: vec![message.clone()],
@@ -261,28 +168,32 @@ pub(crate) async fn handle_basic_gateway_control(
 
 impl ConversationKernel {
     pub async fn handle_turn(&mut self, turn: ConversationTurn) -> ConversationTurnResult {
-        if let Some(result) =
-            pre_turn_pipeline::run_security_gate(self.security_policy.as_ref(), &turn)
+        if let Some(result) = pre_turn_pipeline::run_security_gate(self.security_policy.as_ref(), &turn)
         {
             return result;
         }
 
-        if let Some(result) =
-            pre_turn_pipeline::run_control_routing(&self.runtime, self.memory_store.as_ref(), &turn)
-                .await
+        if let Some(result) = pre_turn_pipeline::run_control_routing(
+            self.model_config.as_ref(),
+            self.pairing_control.as_ref(),
+            self.sessions.as_ref(),
+            self.memory_store.as_deref(),
+            &turn,
+        )
+        .await
         {
             return result;
         }
 
-        let model = self.runtime.model_config.current_model();
+        let model = self.model_config.current_model();
 
         let pipeline_result = turn_pipeline::run_turn_pipeline(turn_pipeline::TurnPipelineInput {
             driver: Arc::clone(&self.driver),
             system_prompt: self.prompt.as_ref(),
             tool_registry: self.tool_registry.as_ref(),
-            memory_store: self.memory_store.as_ref(),
+            memory_store: self.memory_store.as_deref(),
             model: &model,
-            dm_policy: self.runtime.dm_policy(),
+            dm_policy: &self.dm_policy,
             turn: &turn,
         })
         .await;

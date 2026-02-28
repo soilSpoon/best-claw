@@ -9,11 +9,11 @@ use teloxide::Bot;
 
 use crate::{
     core::{pairing::format_pairing_pending_lines, session::SessionStore},
+    extensions::skill_tools::SkillToolRegistry,
     kernel::{
-        ChannelPort, DriverConfig, ModelConfigPort, PairingControlPort, SecurityPolicyPort,
-        SystemPromptPort, TelegramChannelPort, TelegramSecurityPolicy, ToolRegistryPort,
-        conversation::{ConversationKernel, SkillToolRegistry, StaticSystemPrompt},
-        create_driver,
+        ChannelPort, DriverConfig, MemoryStorePort, ModelConfigPort, PairingControlPort,
+        SecurityPolicyPort, SystemPromptPort, TelegramChannelPort, TelegramSecurityPolicy,
+        ToolRegistryPort, conversation::{ConversationKernel, StaticSystemPrompt}, create_driver,
     },
     runtime::gateway_context::GatewayRuntimeContext,
 };
@@ -163,19 +163,30 @@ impl<'a> RuntimeBuilder<'a> {
         let tools_plugin: Arc<dyn ToolRegistryPort> =
             Arc::new(SkillToolRegistry::from_skills(&bootstrap.discovered_skills));
 
+        let model_config: Arc<dyn ModelConfigPort> =
+            Arc::new(SharedModelConfig::new(bootstrap.model.clone()));
+        let pairing_control: Arc<dyn PairingControlPort> =
+            Arc::new(FilePairingControl::new(bootstrap.pairing_path));
+        let memory_store: Option<Arc<dyn MemoryStorePort>> = bootstrap
+            .memory_store
+            .map(|store| Arc::new(store) as Arc<dyn MemoryStorePort>);
+
         let runtime = GatewayRuntimeContext {
-            model_config: Arc::new(SharedModelConfig::new(bootstrap.model.clone())),
-            pairing_control: Arc::new(FilePairingControl::new(bootstrap.pairing_path)),
-            dm_policy: bootstrap.dm_policy,
-            sessions,
+            model_config: Arc::clone(&model_config),
+            pairing_control: Arc::clone(&pairing_control),
+            dm_policy: bootstrap.dm_policy.clone(),
+            sessions: Arc::clone(&sessions),
         };
         let kernel_state = Arc::new(tokio::sync::Mutex::new(ConversationKernel {
             driver,
             prompt: prompt_plugin,
             security_policy: policy_plugin,
             tool_registry: tools_plugin,
-            memory_store: bootstrap.memory_store,
-            runtime: runtime.clone(),
+            memory_store,
+            model_config,
+            pairing_control,
+            sessions,
+            dm_policy: bootstrap.dm_policy,
         }));
         let bot = Bot::new(bootstrap.telegram_bot_token);
         let channel_name = TelegramChannelPort::new().channel_name().to_string();

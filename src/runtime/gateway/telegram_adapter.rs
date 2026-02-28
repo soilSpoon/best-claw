@@ -253,14 +253,11 @@ mod tests {
     };
     use crate::core::session::InMemorySessionStore;
     use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
-    use crate::{
-        kernel::{
-            AccessDecision, CompletionRequest, CompletionResponse, LlmDriver, LlmError,
-            ModelConfigPort, PairingControlPort, SecurityPolicyPort, SystemPromptPort,
-            ToolRegistryPort, ToolsPayload,
-            conversation::{ConversationKernel, ConversationTurnResult},
-        },
-        runtime::gateway_context::GatewayRuntimeContext,
+    use crate::kernel::{
+        AccessDecision, CompletionRequest, CompletionResponse, LlmDriver, LlmError,
+        ModelConfigPort, PairingControlPort, SecurityPolicyPort, SystemPromptPort,
+        ToolRegistryPort, ToolsPayload,
+        conversation::{ConversationKernel, ConversationTurnResult},
     };
 
     struct StubPrompt;
@@ -362,18 +359,18 @@ mod tests {
     }
 
     fn kernel_for_adapter_tests() -> ConversationKernel {
+        let model_config: Arc<dyn ModelConfigPort> = Arc::new(StubModelConfig);
+        let pairing_control: Arc<dyn PairingControlPort> = Arc::new(StubPairingControl);
         ConversationKernel {
             driver: Arc::new(StubDriver),
             prompt: Arc::new(StubPrompt),
             security_policy: Arc::new(AllowPolicy),
             tool_registry: Arc::new(EmptyTools),
             memory_store: None,
-            runtime: GatewayRuntimeContext {
-                model_config: Arc::new(StubModelConfig),
-                pairing_control: Arc::new(StubPairingControl),
-                dm_policy: "pairing".to_string(),
-                sessions: InMemorySessionStore::shared(),
-            },
+            model_config,
+            pairing_control,
+            sessions: InMemorySessionStore::shared(),
+            dm_policy: "pairing".to_string(),
         }
     }
 

@@ -85,3 +85,11 @@ Approved users (admins) can send these bot DM commands:
 - `/pairing list`
 - `/pairing approve <code>`
 - `/auth` (runs OAuth login flow)
+
+## Network Inventory (Summary)
+
+- Ingress listener: OAuth callback on `127.0.0.1:1455` (loopback-only HTTP during login flow).
+- Egress destinations: `auth.openai.com`, `api.openai.com`, `api.telegram.org` (HTTPS-only).
+- Remote operation recommendation: keep loopback defaults and use SSH/Tailscale tunnel instead of direct public bind.
+
+For full trust model and network inventory details, see [SECURITY.md](SECURITY.md).

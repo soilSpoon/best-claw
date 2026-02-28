@@ -3,23 +3,23 @@ use std::sync::Arc;
 use tokio::{runtime::Handle, task::block_in_place};
 
 use crate::{
-    kernel::{CompletionRequest, LlmDriver, Message as LlmMessage},
-    runtime::memory::{
-        CompactConfig, HistorySlice, SqliteMemoryStore, estimate_tokens,
-        keep_recent_tokens_for_window, resolve_context_window,
+    kernel::{
+        CompletionRequest, LlmDriver, MemoryCompactionParams, MemoryHistorySlice, MemoryStorePort,
+        Message as LlmMessage,
     },
+    runtime::memory::{estimate_tokens, keep_recent_tokens_for_window, resolve_context_window},
 };
 
 use super::{ConversationTurn, now_epoch_secs};
 
 pub(crate) struct MemoryContext {
     pub thread_id: Option<String>,
-    pub history_slice: Option<HistorySlice>,
+    pub history_slice: Option<MemoryHistorySlice>,
     pub logs: Vec<String>,
 }
 
 pub(crate) fn prepare_memory_context(
-    store: Option<&SqliteMemoryStore>,
+    store: Option<&dyn MemoryStorePort>,
     turn: &ConversationTurn,
     model: &str,
 ) -> MemoryContext {
@@ -31,7 +31,7 @@ pub(crate) fn prepare_memory_context(
             &turn.chat_id,
             turn.now_epoch_secs,
         ) {
-            Ok(thread) => Some(thread.thread_id),
+            Ok(thread_id) => Some(thread_id),
             Err(err) => {
                 logs.push(format!("memory disabled for this turn: {err}"));
                 None
@@ -56,7 +56,7 @@ pub(crate) fn prepare_memory_context(
 }
 
 pub(crate) fn record_user_message(
-    store: Option<&SqliteMemoryStore>,
+    store: Option<&dyn MemoryStorePort>,
     thread_id: Option<&str>,
     turn: &ConversationTurn,
 ) {
@@ -66,7 +66,7 @@ pub(crate) fn record_user_message(
 }
 
 pub(crate) struct MemoryWriteInput<'a> {
-    pub store: &'a SqliteMemoryStore,
+    pub store: &'a dyn MemoryStorePort,
     pub thread_id: &'a str,
     pub system_prompt: &'a str,
     pub turn_input: &'a str,
@@ -108,11 +108,16 @@ pub(crate) fn write_memory_and_maybe_compact(input: MemoryWriteInput<'_>) -> Mem
     let context_window = resolve_context_window(input.model);
     let summarizer_driver = Arc::clone(&input.driver);
     let summarizer_model = input.model.to_string();
-    let compact_result = input.store.compact_thread_if_needed_with(
+    let compact_result = input.store.compact_thread_if_needed(
         input.thread_id,
         keep_recent,
         context_window,
-        &CompactConfig::default(),
+        MemoryCompactionParams {
+            max_history_messages: 200,
+            token_threshold_ratio: 0.7,
+            max_source_chars: 12_000,
+            max_summary_chars: 2_000,
+        },
         &mut move |source| {
             block_in_place(|| {
                 let request = CompletionRequest {

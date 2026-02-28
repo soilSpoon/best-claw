@@ -19,6 +19,8 @@ pub enum LlmError {
     ContextOverflow,
     /// Missing API key.
     MissingApiKey(String),
+    /// Invalid provider base URL.
+    InvalidBaseUrl(String),
     /// Failed to parse response.
     Parse(String),
     /// Stream was interrupted.
@@ -35,7 +37,10 @@ impl LlmError {
             Self::Api { status, .. } if (400..500).contains(status) && *status != 429 && *status != 408
         ) || matches!(
             self,
-            Self::ContextOverflow | Self::QuotaExceeded { .. } | Self::MissingApiKey(_)
+            Self::ContextOverflow
+                | Self::QuotaExceeded { .. }
+                | Self::MissingApiKey(_)
+                | Self::InvalidBaseUrl(_)
         )
     }
 
@@ -111,6 +116,7 @@ impl fmt::Display for LlmError {
             Self::QuotaExceeded { message } => write!(f, "Quota exceeded: {message}"),
             Self::ContextOverflow => write!(f, "Request exceeds model context window"),
             Self::MissingApiKey(provider) => write!(f, "Missing API key for {provider}"),
+            Self::InvalidBaseUrl(message) => write!(f, "Invalid base URL: {message}"),
             Self::Parse(msg) => write!(f, "Parse error: {msg}"),
             Self::StreamInterrupted(msg) => write!(f, "Stream interrupted: {msg}"),
             Self::AllFailed { attempts } => {
@@ -184,6 +190,7 @@ mod tests {
     fn test_non_retryable() {
         assert!(LlmError::ContextOverflow.is_non_retryable());
         assert!(LlmError::MissingApiKey("test".into()).is_non_retryable());
+        assert!(LlmError::InvalidBaseUrl("bad".into()).is_non_retryable());
         assert!(
             LlmError::Api {
                 status: 401,

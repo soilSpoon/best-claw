@@ -34,7 +34,9 @@ pub(super) async fn handle_control_command_core(
     runtime: &crate::runtime::gateway_context::GatewayRuntimeContext,
     command: &str,
 ) -> Vec<String> {
-    match run_runtime_control_command(runtime, command).await {
+    match run_runtime_control_command(runtime.model_config.as_ref(), runtime.pairing_control.as_ref(), command)
+        .await
+    {
         Some(result) => result.logs,
         None => vec![format_unknown_control_command(command)],
     }
