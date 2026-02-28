@@ -5,7 +5,7 @@ use std::{
 
 use async_trait::async_trait;
 
-use crate::tui::run_gateway_tui;
+use crate::{core::session::SessionStore, tui::run_gateway_tui};
 
 use super::core::{self, GatewayCoreExecutor};
 
@@ -84,7 +84,7 @@ impl GatewayCoreExecutor for InProcessGatewayExecutor {
     }
 }
 
-pub(super) async fn run_gateway() -> (i32, String) {
+pub(super) async fn run_gateway(sessions: std::sync::Arc<dyn SessionStore>) -> (i32, String) {
     let (tui_log_tx, tui_log_rx) = mpsc::channel::<String>();
     let (tui_control_tx, tui_control_rx) = tokio::sync::mpsc::channel::<String>(64);
 
@@ -92,7 +92,7 @@ pub(super) async fn run_gateway() -> (i32, String) {
 
     let tui_thread = thread::spawn(move || run_gateway_tui(tui_log_rx, tui_control_tx));
 
-    let gateway_result = core::run_gateway_core_with_executor(&executor).await;
+    let gateway_result = core::run_gateway_core_with_executor(&executor, sessions).await;
 
     let tui_result = match tui_thread.join() {
         Ok(result) => result,

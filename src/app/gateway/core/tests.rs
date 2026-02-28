@@ -21,6 +21,7 @@ impl GatewayAdapterRunner for TestAdapterRunner {
     }
 }
 
+use crate::core::session::{InMemorySessionStore, SessionKey};
 use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
 use crate::{
     app::{
@@ -258,6 +259,7 @@ fn runtime_context(model: &str, pairing_path: PathBuf, dm_policy: &str) -> Gatew
         model_config: Arc::new(TestModelConfig::new(model)),
         pairing_control: Arc::new(TestPairingControl { pairing_path }),
         dm_policy: dm_policy.to_string(),
+        sessions: InMemorySessionStore::shared(),
     }
 }
 
@@ -1123,25 +1125,39 @@ async fn conversation_kernel_handles_status_control_without_memory() {
 
 #[tokio::test]
 async fn conversation_kernel_handles_pairing_list_control() {
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        unique_temp_path("kernel-pairing-list"),
+        "pairing",
+    );
+    let sessions = runtime.sessions();
+    let key = SessionKey {
+        channel: "telegram".to_string(),
+        user_id: "42".to_string(),
+    };
+
     let mut kernel = kernel_no_memory_with_runtime(
         Arc::new(ErrorDriver),
         Arc::new(AllowPolicy),
         Arc::new(EmptyTools),
-        runtime_context(
-            "gpt-4.1-mini",
-            unique_temp_path("kernel-pairing-list"),
-            "pairing",
-        ),
+        runtime,
     );
     let result = kernel.handle_turn(turn("pairing list")).await;
     assert!(!result.blocked);
-    assert!(
-        result
-            .reply
-            .as_deref()
-            .unwrap_or_default()
-            .contains("No pending telegram pairing requests")
+    let reply = result.reply.as_deref().unwrap_or_default();
+    assert!(reply.contains("No pending telegram pairing requests"));
+
+    let session = sessions
+        .load(&key)
+        .await
+        .expect("session load")
+        .expect("session exists");
+    assert_eq!(session.data["version"], serde_json::json!(1));
+    assert_eq!(
+        session.data["gateway"]["pairing"]["last_pending_snapshot"],
+        serde_json::json!(reply)
     );
+    assert_eq!(session.data["gateway"]["pairing"]["last_error"], serde_json::Value::Null);
 }
 
 #[tokio::test]
@@ -1472,7 +1488,7 @@ async fn run_gateway_core_with_executor_success_path() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 
@@ -1497,7 +1513,7 @@ async fn run_gateway_core_with_executor_fails_when_driver_creation_fails() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("Missing API key"));
 }
@@ -1517,7 +1533,7 @@ async fn run_gateway_core_with_executor_logs_skills_discovery_warnings_when_skil
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 
@@ -1545,7 +1561,7 @@ async fn run_gateway_core_with_executor_restores_enabled_skills() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 
@@ -1568,7 +1584,7 @@ async fn run_gateway_core_with_executor_fails_when_startup_files_missing() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("config.toml"));
 }
@@ -1586,7 +1602,7 @@ async fn run_gateway_core_with_executor_fails_when_bot_token_empty() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert_eq!(message, "telegram bot token is empty in secrets.toml");
 }
@@ -1606,7 +1622,7 @@ async fn run_gateway_core_with_executor_fails_when_profile_markdown_is_unreadabl
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("failed reading"));
     assert!(message.contains("AGENTS.md"));
@@ -1633,7 +1649,7 @@ async fn run_gateway_core_with_executor_works_when_dm_policy_is_not_pairing() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 }
@@ -1652,7 +1668,7 @@ async fn run_gateway_core_with_executor_logs_memory_disabled_when_db_path_is_dir
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor).await;
+    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 
@@ -1667,7 +1683,7 @@ async fn run_gateway_core_with_executor_logs_memory_disabled_when_db_path_is_dir
 #[tokio::test]
 async fn run_gateway_core_uses_default_executor_in_tests() {
     let _guard = TempEnvGuard::enter("core-default-executor", Some("test-key"));
-    let (code, message) = run_gateway_core().await;
+    let (code, message) = run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("config.toml"));
 }
@@ -1719,19 +1735,37 @@ async fn conversation_kernel_handles_pairing_approve_control() {
     )
     .expect("write pairing file");
 
+    let runtime = runtime_context("gpt-4.1-mini", pairing_path, "pairing");
+    let sessions = runtime.sessions();
     let mut kernel = kernel_no_memory_with_runtime(
         Arc::new(ErrorDriver),
         Arc::new(AllowPolicy),
         Arc::new(EmptyTools),
-        runtime_context("gpt-4.1-mini", pairing_path, "pairing"),
+        runtime,
     );
 
     let result = kernel.handle_turn(turn("pairing approve ABC123")).await;
     assert!(!result.blocked);
+    let reply = result.reply.as_deref().unwrap_or_default();
+    assert_eq!(reply, "Approved telegram sender 42 for code ABC123");
+
+    let session = sessions
+        .load(&SessionKey {
+            channel: "telegram".to_string(),
+            user_id: "42".to_string(),
+        })
+        .await
+        .expect("session load")
+        .expect("session exists");
     assert_eq!(
-        result.reply.as_deref(),
-        Some("Approved telegram sender 42 for code ABC123")
+        session.data["gateway"]["pairing"]["last_approved_code"],
+        serde_json::json!("ABC123")
     );
+    assert_eq!(
+        session.data["gateway"]["pairing"]["last_approved_result"],
+        serde_json::json!(reply)
+    );
+    assert_eq!(session.data["gateway"]["pairing"]["last_error"], serde_json::Value::Null);
 }
 
 #[tokio::test]
@@ -1742,10 +1776,17 @@ async fn conversation_kernel_handles_auth_control_success() {
         vec!["oauth login complete; token stored".to_string()],
     )));
 
-    let mut kernel = kernel_no_memory(
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        PathBuf::from("/tmp/pairing.toml"),
+        "pairing",
+    );
+    let sessions = runtime.sessions();
+    let mut kernel = kernel_no_memory_with_runtime(
         Arc::new(ErrorDriver),
         Arc::new(AllowPolicy),
         Arc::new(EmptyTools),
+        runtime,
     );
     let result = kernel.handle_turn(turn("auth")).await;
 
@@ -1753,6 +1794,20 @@ async fn conversation_kernel_handles_auth_control_success() {
 
     assert!(!result.blocked);
     assert_eq!(result.reply.as_deref(), Some("oauth login succeeded"));
+
+    let session = sessions
+        .load(&SessionKey {
+            channel: "telegram".to_string(),
+            user_id: "42".to_string(),
+        })
+        .await
+        .expect("session load")
+        .expect("session exists");
+    assert_eq!(
+        session.data["gateway"]["auth"]["status"],
+        serde_json::json!("logged_in")
+    );
+    assert_eq!(session.data["gateway"]["auth"]["last_error"], serde_json::Value::Null);
 }
 
 #[tokio::test]
@@ -1763,10 +1818,17 @@ async fn conversation_kernel_handles_auth_control_failure_uses_last_line() {
         vec!["line one".to_string(), "line two".to_string()],
     )));
 
-    let mut kernel = kernel_no_memory(
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        PathBuf::from("/tmp/pairing.toml"),
+        "pairing",
+    );
+    let sessions = runtime.sessions();
+    let mut kernel = kernel_no_memory_with_runtime(
         Arc::new(ErrorDriver),
         Arc::new(AllowPolicy),
         Arc::new(EmptyTools),
+        runtime,
     );
     let result = kernel.handle_turn(turn("auth")).await;
 
@@ -1774,4 +1836,15 @@ async fn conversation_kernel_handles_auth_control_failure_uses_last_line() {
 
     assert!(!result.blocked);
     assert_eq!(result.reply.as_deref(), Some("line two"));
+
+    let session = sessions
+        .load(&SessionKey {
+            channel: "telegram".to_string(),
+            user_id: "42".to_string(),
+        })
+        .await
+        .expect("session load")
+        .expect("session exists");
+    assert_eq!(session.data["gateway"]["auth"]["status"], serde_json::json!("error"));
+    assert_eq!(session.data["gateway"]["auth"]["last_error"], serde_json::json!("line two"));
 }

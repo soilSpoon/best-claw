@@ -41,14 +41,17 @@ pub(super) fn validate_telegram_bot_token(token: &str) -> Result<(), String> {
     super::bootstrap::validate_telegram_bot_token(token)
 }
 
-pub(super) async fn run_gateway_core() -> super::runtime::GatewayExit {
-    run_gateway_core_with_executor(&DefaultGatewayCoreExecutor::default()).await
+pub(super) async fn run_gateway_core(
+    sessions: std::sync::Arc<dyn crate::core::session::SessionStore>,
+) -> super::runtime::GatewayExit {
+    run_gateway_core_with_executor(&DefaultGatewayCoreExecutor::default(), sessions).await
 }
 
 pub(super) async fn run_gateway_core_with_executor(
     executor: &dyn GatewayCoreExecutor,
+    sessions: std::sync::Arc<dyn crate::core::session::SessionStore>,
 ) -> super::runtime::GatewayExit {
-    super::harness::run_gateway_harness(executor).await
+    super::harness::run_gateway_harness(executor, sessions).await
 }
 
 #[cfg(test)]

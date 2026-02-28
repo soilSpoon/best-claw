@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use teloxide::Bot;
 
 use crate::{
-    core::pairing::format_pairing_pending_lines,
+    core::{pairing::format_pairing_pending_lines, session::SessionStore},
     kernel::{
         ChannelPort, DriverConfig, GatewayRuntimeContext, ModelConfigPort, PairingControlPort,
         SecurityPolicyPort, SystemPromptPort, TelegramChannelPort, TelegramSecurityPolicy,
@@ -72,7 +72,8 @@ impl PairingControlPort for FilePairingControl {
     }
 
     async fn approve(&self, code: &str) -> Result<String, String> {
-        Ok(run_gateway_pairing_approve(code))
+        let (_, message) = run_gateway_pairing_approve(&self.pairing_path, code);
+        Ok(message)
     }
 }
 
@@ -108,20 +109,24 @@ impl<'a> RuntimeBuilder<'a> {
         Self { executor }
     }
 
-    pub(super) fn build(self) -> Result<RuntimeComponents, GatewayExit> {
+    pub(super) fn build(
+        self,
+        sessions: Arc<dyn SessionStore>,
+    ) -> Result<RuntimeComponents, GatewayExit> {
         let config_path = default_gateway_config_path().map_err(|err| (2, err))?;
         let secrets_path = default_gateway_secrets_path().map_err(|err| (2, err))?;
 
         let (config, secrets) =
             read_gateway_startup_files(&config_path, &secrets_path).map_err(|err| (2, err))?;
 
-        self.build_from_config(config, secrets)
+        self.build_from_config(config, secrets, sessions)
     }
 
     fn build_from_config(
         self,
         config: GatewayConfigFile,
         secrets: GatewaySecretsFile,
+        sessions: Arc<dyn SessionStore>,
     ) -> Result<RuntimeComponents, GatewayExit> {
         let (log_tx, log_rx) = mpsc::channel::<String>();
         let log_writer = self.executor.spawn_log_writer(log_rx);
@@ -162,6 +167,7 @@ impl<'a> RuntimeBuilder<'a> {
             model_config: Arc::new(SharedModelConfig::new(bootstrap.model.clone())),
             pairing_control: Arc::new(FilePairingControl::new(bootstrap.pairing_path)),
             dm_policy: bootstrap.dm_policy,
+            sessions,
         };
         let kernel_state = Arc::new(tokio::sync::Mutex::new(ConversationKernel {
             driver,

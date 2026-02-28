@@ -8,12 +8,16 @@ mod runtime;
 mod state;
 mod telegram_adapter;
 
-pub(super) async fn run_gateway() -> (i32, String) {
-    process_bridge::run_gateway().await
+use std::sync::Arc;
+
+use crate::core::session::SessionStore;
+
+pub(super) async fn run_gateway(sessions: Arc<dyn SessionStore>) -> (i32, String) {
+    process_bridge::run_gateway(sessions).await
 }
 
-pub(super) async fn run_gateway_core() -> (i32, String) {
-    core::run_gateway_core().await
+pub(super) async fn run_gateway_core(sessions: Arc<dyn SessionStore>) -> (i32, String) {
+    core::run_gateway_core(sessions).await
 }
 
 #[cfg(test)]

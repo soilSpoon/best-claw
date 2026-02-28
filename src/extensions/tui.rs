@@ -4,9 +4,7 @@ use crate::{
     app,
     core::{
         commands::Command,
-        events::EventBus,
-        runtime::{CommandOutput, ExtensionHandler},
-        state::AppState,
+        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
     },
 };
 
@@ -18,12 +16,7 @@ impl ExtensionHandler for TuiExtension {
         matches!(command, Command::Tui)
     }
 
-    async fn handle(
-        &self,
-        command: Command,
-        _event_bus: &EventBus,
-        _state: &tokio::sync::Mutex<AppState>,
-    ) -> CommandOutput {
+    async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
             Command::Tui => app::run_tui_command().await,
             _ => (1, "unsupported command for tui extension".to_string()),

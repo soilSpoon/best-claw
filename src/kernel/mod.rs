@@ -1,8 +1,11 @@
 //! Kernel module - core abstractions for the runtime.
 
+use crate::core::session::SessionStore;
+
 pub mod channel;
 pub mod conversation;
 pub mod provider;
+pub mod registry;
 pub mod security;
 
 pub use channel::TelegramChannelPort;
@@ -160,11 +163,16 @@ pub struct GatewayRuntimeContext {
     pub model_config: std::sync::Arc<dyn ModelConfigPort>,
     pub pairing_control: std::sync::Arc<dyn PairingControlPort>,
     pub dm_policy: String,
+    pub sessions: std::sync::Arc<dyn SessionStore>,
 }
 
 impl GatewayRuntimeContext {
     pub fn dm_policy(&self) -> &str {
         &self.dm_policy
+    }
+
+    pub fn sessions(&self) -> std::sync::Arc<dyn SessionStore> {
+        std::sync::Arc::clone(&self.sessions)
     }
 }
 
@@ -191,6 +199,7 @@ pub trait ToolRegistryPort: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::session::InMemorySessionStore;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -412,6 +421,7 @@ mod tests {
             model_config: Arc::new(DummyModelConfig::new("dummy")),
             pairing_control: Arc::new(DummyPairingControl::default()),
             dm_policy: "pairing".to_string(),
+            sessions: InMemorySessionStore::shared(),
         };
 
         assert_eq!(ctx.dm_policy(), "pairing");
@@ -423,6 +433,7 @@ mod tests {
             model_config: Arc::new(DummyModelConfig::new("gpt-1")),
             pairing_control: Arc::new(DummyPairingControl::default()),
             dm_policy: "allow".to_string(),
+            sessions: InMemorySessionStore::shared(),
         };
         let cloned = ctx.clone();
 

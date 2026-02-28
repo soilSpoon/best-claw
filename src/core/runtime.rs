@@ -2,54 +2,46 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::{
-    core::{commands::Command, events::EventBus, state::AppState},
-    extensions::{
-        auth::AuthExtension, config::ConfigExtension, onboard::OnboardExtension,
-        pairing::PairingExtension, telegram_gateway::TelegramGatewayExtension, tui::TuiExtension,
-    },
+use crate::core::{
+    commands::Command,
+    events::EventBus,
+    session::SessionStore,
+    state::CoreState,
 };
 
 pub type CommandOutput = (i32, String);
+
+pub struct HandlerContext<'a> {
+    pub event_bus: &'a EventBus,
+    pub state: &'a tokio::sync::Mutex<CoreState>,
+    pub sessions: Arc<dyn SessionStore>,
+}
 
 #[async_trait]
 pub trait ExtensionHandler: Send + Sync {
     fn handles(&self, command: &Command) -> bool;
 
-    async fn handle(
-        &self,
-        command: Command,
-        event_bus: &EventBus,
-        state: &tokio::sync::Mutex<AppState>,
-    ) -> CommandOutput;
+    async fn handle(&self, command: Command, ctx: HandlerContext<'_>) -> CommandOutput;
 }
 
 pub struct AppCore {
     pub event_bus: EventBus,
-    pub state: tokio::sync::Mutex<AppState>,
+    pub state: tokio::sync::Mutex<CoreState>,
+    pub sessions: Arc<dyn SessionStore>,
     handlers: Vec<Arc<dyn ExtensionHandler>>,
 }
 
 impl AppCore {
-    pub fn new() -> Self {
+    pub fn new(
+        handlers: Vec<Arc<dyn ExtensionHandler>>,
+        sessions: Arc<dyn SessionStore>,
+    ) -> Self {
         Self {
             event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(AppState::default()),
-            handlers: vec![
-                Arc::new(AuthExtension),
-                Arc::new(ConfigExtension),
-                Arc::new(OnboardExtension),
-                Arc::new(PairingExtension),
-                Arc::new(TelegramGatewayExtension),
-                Arc::new(TuiExtension),
-            ],
+            state: tokio::sync::Mutex::new(CoreState::default()),
+            sessions,
+            handlers,
         }
-    }
-}
-
-impl Default for AppCore {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -63,7 +55,14 @@ impl AppCore {
         for handler in &self.handlers {
             if handler.handles(&command) {
                 return handler
-                    .handle(command.clone(), &self.event_bus, &self.state)
+                    .handle(
+                        command.clone(),
+                        HandlerContext {
+                            event_bus: &self.event_bus,
+                            state: &self.state,
+                            sessions: Arc::clone(&self.sessions),
+                        },
+                    )
                     .await;
             }
         }
@@ -78,9 +77,13 @@ mod tests {
 
     use async_trait::async_trait;
 
-    use crate::core::{commands::Command, events::Event};
+    use crate::core::{
+        commands::Command,
+        events::Event,
+        session::InMemorySessionStore,
+    };
 
-    use super::{AppCore, CommandOutput, EventBus, ExtensionHandler};
+    use super::{AppCore, CommandOutput, EventBus, ExtensionHandler, HandlerContext};
 
     struct TestHandler;
 
@@ -90,12 +93,7 @@ mod tests {
             matches!(command, Command::AuthLogin)
         }
 
-        async fn handle(
-            &self,
-            _command: Command,
-            _event_bus: &EventBus,
-            _state: &tokio::sync::Mutex<crate::core::state::AppState>,
-        ) -> CommandOutput {
+        async fn handle(&self, _command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
             (0, "handled".to_string())
         }
     }
@@ -104,7 +102,8 @@ mod tests {
     async fn dispatch_routes_to_matching_extension_handler() {
         let core = AppCore {
             event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(crate::core::state::AppState::default()),
+            state: tokio::sync::Mutex::new(crate::core::state::CoreState::default()),
+            sessions: InMemorySessionStore::shared(),
             handlers: vec![Arc::new(TestHandler)],
         };
 
@@ -116,7 +115,8 @@ mod tests {
     async fn dispatch_tracks_last_command_in_state() {
         let core = AppCore {
             event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(crate::core::state::AppState::default()),
+            state: tokio::sync::Mutex::new(crate::core::state::CoreState::default()),
+            sessions: InMemorySessionStore::shared(),
             handlers: vec![Arc::new(TestHandler)],
         };
 
@@ -128,7 +128,7 @@ mod tests {
 
     #[tokio::test]
     async fn event_bus_subscription_works_from_core() {
-        let core = AppCore::new();
+        let core = AppCore::new(vec![], InMemorySessionStore::shared());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_clone = Arc::clone(&seen);
 
@@ -148,7 +148,8 @@ mod tests {
     async fn dispatch_returns_unhandled_when_no_handler_matches() {
         let core = AppCore {
             event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(crate::core::state::AppState::default()),
+            state: tokio::sync::Mutex::new(crate::core::state::CoreState::default()),
+            sessions: InMemorySessionStore::shared(),
             handlers: vec![],
         };
 
@@ -166,12 +167,7 @@ mod tests {
             matches!(command, Command::AuthLogin)
         }
 
-        async fn handle(
-            &self,
-            _command: Command,
-            _event_bus: &EventBus,
-            _state: &tokio::sync::Mutex<crate::core::state::AppState>,
-        ) -> CommandOutput {
+        async fn handle(&self, _command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
             self.calls.lock().expect("calls lock").push("first");
             (0, "first".to_string())
         }
@@ -187,12 +183,7 @@ mod tests {
             matches!(command, Command::AuthLogin)
         }
 
-        async fn handle(
-            &self,
-            _command: Command,
-            _event_bus: &EventBus,
-            _state: &tokio::sync::Mutex<crate::core::state::AppState>,
-        ) -> CommandOutput {
+        async fn handle(&self, _command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
             self.calls.lock().expect("calls lock").push("second");
             (0, "second".to_string())
         }
@@ -203,7 +194,8 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let core = AppCore {
             event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(crate::core::state::AppState::default()),
+            state: tokio::sync::Mutex::new(crate::core::state::CoreState::default()),
+            sessions: InMemorySessionStore::shared(),
             handlers: vec![
                 Arc::new(FirstMatchHandler {
                     calls: Arc::clone(&calls),

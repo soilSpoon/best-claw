@@ -4,9 +4,8 @@ use crate::{
     app,
     core::{
         commands::Command,
-        events::{Event, EventBus},
-        runtime::{CommandOutput, ExtensionHandler},
-        state::AppState,
+        events::Event,
+        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
     },
 };
 
@@ -25,12 +24,7 @@ impl ExtensionHandler for PairingExtension {
         matches!(command, Command::PairingList | Command::PairingApprove(_))
     }
 
-    async fn handle(
-        &self,
-        command: Command,
-        event_bus: &EventBus,
-        _state: &tokio::sync::Mutex<AppState>,
-    ) -> CommandOutput {
+    async fn handle(&self, command: Command, ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
             Command::PairingList => app::run_pairing_list(),
             Command::PairingApprove(code) => {
@@ -38,7 +32,7 @@ impl ExtensionHandler for PairingExtension {
                 if exit_code == 0
                     && let Some(sender_id) = approved_sender_id_from_output(&output)
                 {
-                    event_bus.emit(Event::PairingApproved { sender_id, code });
+                    ctx.event_bus.emit(Event::PairingApproved { sender_id, code });
                 }
                 (exit_code, output)
             }
@@ -60,8 +54,9 @@ mod tests {
     use crate::core::{
         commands::Command,
         events::{Event, EventBus},
-        runtime::ExtensionHandler,
-        state::AppState,
+        runtime::{ExtensionHandler, HandlerContext},
+        session::InMemorySessionStore,
+        state::CoreState,
     };
 
     use super::{PairingExtension, approved_sender_id_from_output};
@@ -142,7 +137,7 @@ mod tests {
 
             let extension = PairingExtension;
             let event_bus = EventBus::new();
-            let state = tokio::sync::Mutex::new(AppState::default());
+            let state = tokio::sync::Mutex::new(CoreState::default());
             let seen = Arc::new(Mutex::new(Vec::new()));
             let seen_clone = Arc::clone(&seen);
             event_bus.subscribe(Arc::new(move |event| {
@@ -152,8 +147,11 @@ mod tests {
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
             let (code, output) = runtime.block_on(extension.handle(
                 Command::PairingApprove("ABC123".to_string()),
-                &event_bus,
-                &state,
+                HandlerContext {
+                    event_bus: &event_bus,
+                    state: &state,
+                    sessions: InMemorySessionStore::shared(),
+                },
             ));
 
             assert_eq!(code, 0);
@@ -188,7 +186,7 @@ mod tests {
 
             let extension = PairingExtension;
             let event_bus = EventBus::new();
-            let state = tokio::sync::Mutex::new(AppState::default());
+            let state = tokio::sync::Mutex::new(CoreState::default());
             let seen = Arc::new(Mutex::new(Vec::new()));
             let seen_clone = Arc::clone(&seen);
             event_bus.subscribe(Arc::new(move |event| {
@@ -198,8 +196,11 @@ mod tests {
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
             let (code, output) = runtime.block_on(extension.handle(
                 Command::PairingApprove("MISSING".to_string()),
-                &event_bus,
-                &state,
+                HandlerContext {
+                    event_bus: &event_bus,
+                    state: &state,
+                    sessions: InMemorySessionStore::shared(),
+                },
             ));
 
             assert_eq!(code, 1);

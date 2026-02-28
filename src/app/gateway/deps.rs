@@ -11,8 +11,7 @@ use crate::{
         },
         memory::SqliteMemoryStore,
         oauth::resolve_oauth_access_token,
-        pairing_store::{FilePairingStore, load_pairing_file},
-        run_pairing_approve,
+        pairing_store::{FilePairingStore, approve_pairing_code, load_pairing_file},
         skills::{SkillDescriptor, load_profile_skills},
     },
     core::pairing::PairingFile,
@@ -55,9 +54,19 @@ pub(super) fn load_gateway_pairing_file(path: &Path) -> Result<PairingFile, Stri
     load_pairing_file(path)
 }
 
-pub(super) fn run_gateway_pairing_approve(code: &str) -> String {
-    let (_, message) = run_pairing_approve(code);
-    message
+pub(super) fn run_gateway_pairing_approve(path: &Path, code: &str) -> (i32, String) {
+    if code.is_empty() {
+        return (2, "pairing code is required".to_string());
+    }
+
+    match approve_pairing_code(path, code).map(|value| value.map(|id| id.to_string())) {
+        Ok(Some(sender_id)) => (
+            0,
+            format!("Approved telegram sender {} for code {}", sender_id, code),
+        ),
+        Ok(None) => (1, format!("pairing code not found: {code}")),
+        Err(err) => (2, err),
+    }
 }
 
 pub(super) fn load_gateway_skills(

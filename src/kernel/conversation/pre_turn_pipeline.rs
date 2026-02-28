@@ -1,9 +1,14 @@
 use crate::{
     app::memory::{SqliteMemoryStore, resolve_context_window},
-    core::gateway_control::GatewayControlCommand,
+    core::{
+        gateway_control::GatewayControlCommand,
+        session::{Session, SessionKey},
+    },
     extensions::telegram_gateway::parse_gateway_control_command,
     kernel::{GatewayRuntimeContext, SecurityPolicyPort},
 };
+
+use serde_json::{Map, Value};
 
 use super::{
     BasicGatewayControlResult, ConversationTurn, ConversationTurnResult,
@@ -107,14 +112,148 @@ pub(crate) async fn run_runtime_control_command(
     }
 }
 
+fn turn_session_key(turn: &ConversationTurn) -> SessionKey {
+    SessionKey {
+        channel: "telegram".to_string(),
+        user_id: turn.sender_text_id.clone(),
+    }
+}
+
+fn object_at(root: &mut Map<String, Value>, key: &str) -> Map<String, Value> {
+    root.remove(key)
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn update_gateway_session_for_control(
+    session: &mut Session,
+    command: &GatewayControlCommand,
+    result: &BasicGatewayControlResult,
+    now_epoch_secs: i64,
+) {
+    let mut root = match std::mem::take(&mut session.data) {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    root.insert("version".to_string(), Value::from(1));
+
+    let mut gateway = object_at(&mut root, "gateway");
+
+    match command {
+        GatewayControlCommand::AuthLogin => {
+            let mut auth = object_at(&mut gateway, "auth");
+            let success = result.reply.trim() == "oauth login succeeded";
+            auth.insert(
+                "status".to_string(),
+                Value::from(if success { "logged_in" } else { "error" }),
+            );
+            auth.insert("last_login_at".to_string(), Value::from(now_epoch_secs));
+            auth.insert(
+                "last_error".to_string(),
+                if success {
+                    Value::Null
+                } else {
+                    Value::from(
+                        result
+                            .logs
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| result.reply.clone()),
+                    )
+                },
+            );
+            gateway.insert("auth".to_string(), Value::Object(auth));
+        }
+        GatewayControlCommand::PairingList => {
+            let mut pairing = object_at(&mut gateway, "pairing");
+            pairing.insert("last_listed_at".to_string(), Value::from(now_epoch_secs));
+            pairing.insert(
+                "last_pending_snapshot".to_string(),
+                Value::from(result.reply.clone()),
+            );
+            let is_error = result.reply.starts_with("failed to load pairing requests:");
+            pairing.insert(
+                "last_error".to_string(),
+                if is_error {
+                    Value::from(result.reply.clone())
+                } else {
+                    Value::Null
+                },
+            );
+            gateway.insert("pairing".to_string(), Value::Object(pairing));
+        }
+        GatewayControlCommand::PairingApprove(code) => {
+            let mut pairing = object_at(&mut gateway, "pairing");
+            pairing.insert("last_approved_at".to_string(), Value::from(now_epoch_secs));
+            pairing.insert("last_approved_code".to_string(), Value::from(code.clone()));
+            pairing.insert(
+                "last_approved_result".to_string(),
+                Value::from(result.reply.clone()),
+            );
+            let is_success = result.reply.starts_with("Approved telegram sender")
+                || result.reply.starts_with("approved:");
+            pairing.insert(
+                "last_error".to_string(),
+                if is_success {
+                    Value::Null
+                } else {
+                    Value::from(result.reply.clone())
+                },
+            );
+            gateway.insert("pairing".to_string(), Value::Object(pairing));
+        }
+        _ => {}
+    }
+
+    root.insert("gateway".to_string(), Value::Object(gateway));
+    session.data = Value::Object(root);
+}
+
 pub(crate) async fn run_control_routing(
     runtime: &GatewayRuntimeContext,
     memory_store: Option<&SqliteMemoryStore>,
     turn: &ConversationTurn,
 ) -> Option<ConversationTurnResult> {
     let control_command = parse_gateway_control_command(&turn.text)?;
+    let should_persist_session = matches!(
+        control_command,
+        GatewayControlCommand::PairingList
+            | GatewayControlCommand::PairingApprove(_)
+            | GatewayControlCommand::AuthLogin
+    );
+
+    let session_key = turn_session_key(turn);
+    let store = runtime.sessions();
+    let mut session = if should_persist_session {
+        match store.load(&session_key).await {
+            Ok(Some(existing)) => existing,
+            Ok(None) => Session::default(),
+            Err(err) => {
+                eprintln!("[session] load failed: {:?}", err);
+                Session::default()
+            }
+        }
+    } else {
+        Session::default()
+    };
+
     let control_result =
-        handle_control_command(runtime, memory_store, control_command, &turn.chat_id).await;
+        handle_control_command(runtime, memory_store, control_command.clone(), &turn.chat_id).await;
+
+    if should_persist_session {
+        update_gateway_session_for_control(
+            &mut session,
+            &control_command,
+            &control_result,
+            turn.now_epoch_secs,
+        );
+        if let Err(err) = store.save(session_key, session).await {
+            eprintln!("[session] save failed: {:?}", err);
+        }
+    }
 
     Some(ConversationTurnResult {
         blocked: false,

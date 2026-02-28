@@ -8,6 +8,7 @@ use async_trait::async_trait;
 
 use crate::{
     app::gateway::formatting::format_unknown_control_command,
+    core::session::SessionStore,
     kernel::conversation::{
         ConversationKernel, GatewayControlPort, pre_turn_pipeline::run_runtime_control_command,
     },
@@ -177,8 +178,11 @@ pub(super) async fn run_control_loop(
     }
 }
 
-pub(super) async fn run_gateway_harness(executor: &dyn GatewayCoreExecutor) -> GatewayExit {
-    let components = match RuntimeBuilder::new(executor).build() {
+pub(super) async fn run_gateway_harness(
+    executor: &dyn GatewayCoreExecutor,
+    sessions: std::sync::Arc<dyn SessionStore>,
+) -> GatewayExit {
+    let components = match RuntimeBuilder::new(executor).build(sessions) {
         Ok(state) => state,
         Err(exit) => return exit,
     };

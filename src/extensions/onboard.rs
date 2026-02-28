@@ -4,9 +4,7 @@ use crate::{
     app,
     core::{
         commands::Command,
-        events::EventBus,
-        runtime::{CommandOutput, ExtensionHandler},
-        state::AppState,
+        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
     },
 };
 
@@ -18,12 +16,7 @@ impl ExtensionHandler for OnboardExtension {
         matches!(command, Command::Onboard)
     }
 
-    async fn handle(
-        &self,
-        command: Command,
-        _event_bus: &EventBus,
-        _state: &tokio::sync::Mutex<AppState>,
-    ) -> CommandOutput {
+    async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
             Command::Onboard => app::run_onboard_command().await,
             _ => (1, "unsupported command for onboard extension".to_string()),
@@ -33,6 +26,8 @@ impl ExtensionHandler for OnboardExtension {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::{events::EventBus, session::InMemorySessionStore, state::CoreState};
+
     use super::*;
 
     #[test]
@@ -46,10 +41,17 @@ mod tests {
     async fn handle_unsupported_command_returns_error() {
         let extension = OnboardExtension;
         let event_bus = EventBus::new();
-        let state = tokio::sync::Mutex::new(AppState::default());
+        let state = tokio::sync::Mutex::new(CoreState::default());
 
         let result = extension
-            .handle(Command::AuthLogin, &event_bus, &state)
+            .handle(
+                Command::AuthLogin,
+                HandlerContext {
+                    event_bus: &event_bus,
+                    state: &state,
+                    sessions: InMemorySessionStore::shared(),
+                },
+            )
             .await;
 
         assert_eq!(

@@ -251,6 +251,7 @@ mod tests {
         handle_telegram_message_core, handle_telegram_message_core_with_sender, message_envelope,
         parse_sender_id,
     };
+    use crate::core::session::InMemorySessionStore;
     use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
     use crate::kernel::{
         AccessDecision, CompletionRequest, CompletionResponse, GatewayRuntimeContext, LlmDriver,
@@ -368,6 +369,7 @@ mod tests {
                 model_config: Arc::new(StubModelConfig),
                 pairing_control: Arc::new(StubPairingControl),
                 dm_policy: "pairing".to_string(),
+                sessions: InMemorySessionStore::shared(),
             },
         }
     }

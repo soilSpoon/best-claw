@@ -4,10 +4,9 @@ use crate::{
     app,
     core::{
         commands::Command,
-        events::{Event, EventBus},
+        events::Event,
         gateway_control::GatewayControlCommand,
-        runtime::{CommandOutput, ExtensionHandler},
-        state::AppState,
+        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
     },
 };
 
@@ -55,22 +54,17 @@ impl ExtensionHandler for TelegramGatewayExtension {
         matches!(command, Command::Gateway | Command::GatewayCore)
     }
 
-    async fn handle(
-        &self,
-        command: Command,
-        event_bus: &EventBus,
-        _state: &tokio::sync::Mutex<AppState>,
-    ) -> CommandOutput {
-        event_bus.emit(Event::GatewayStarted);
+    async fn handle(&self, command: Command, ctx: HandlerContext<'_>) -> CommandOutput {
+        ctx.event_bus.emit(Event::GatewayStarted);
         let result = match command {
-            Command::Gateway => app::run_gateway_command().await,
-            Command::GatewayCore => app::run_gateway_core_command().await,
+            Command::Gateway => app::run_gateway_command(ctx.sessions.clone()).await,
+            Command::GatewayCore => app::run_gateway_core_command(ctx.sessions.clone()).await,
             _ => (
                 1,
                 "unsupported command for telegram gateway extension".to_string(),
             ),
         };
-        event_bus.emit(Event::GatewayStopped);
+        ctx.event_bus.emit(Event::GatewayStopped);
         result
     }
 }
@@ -89,8 +83,9 @@ mod tests {
         commands::Command,
         events::{Event, EventBus},
         gateway_control::GatewayControlCommand,
-        runtime::ExtensionHandler,
-        state::AppState,
+        runtime::{ExtensionHandler, HandlerContext},
+        session::InMemorySessionStore,
+        state::CoreState,
     };
 
     use super::{TelegramGatewayExtension, parse_gateway_control_command};
@@ -165,7 +160,7 @@ mod tests {
         with_temp_home("telegram-gateway-extension-events", || {
             let extension = TelegramGatewayExtension;
             let event_bus = EventBus::new();
-            let state = tokio::sync::Mutex::new(AppState::default());
+            let state = tokio::sync::Mutex::new(CoreState::default());
             let seen = Arc::new(Mutex::new(Vec::new()));
             let seen_clone = Arc::clone(&seen);
             event_bus.subscribe(Arc::new(move |event| {
@@ -173,8 +168,14 @@ mod tests {
             }));
 
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
-            let (code, output) =
-                runtime.block_on(extension.handle(Command::GatewayCore, &event_bus, &state));
+            let (code, output) = runtime.block_on(extension.handle(
+                Command::GatewayCore,
+                HandlerContext {
+                    event_bus: &event_bus,
+                    state: &state,
+                    sessions: InMemorySessionStore::shared(),
+                },
+            ));
 
             assert_eq!(code, 2);
             assert!(output.contains("config.toml"));

@@ -19,7 +19,7 @@ use crate::{
         process_bridge::map_tui_result_to_exit,
         run_gateway,
     },
-    core::profile::{compose_profile_system_prompt, compose_turn_input},
+    core::{profile::compose_profile_system_prompt, session::InMemorySessionStore, profile::compose_turn_input},
     kernel::{
         Role,
         conversation::{ConversationTurnResult, build_gateway_completion_request},
@@ -231,7 +231,7 @@ fn format_unknown_control_command_with_empty_command() {
 
 #[tokio::test]
 async fn run_gateway_smoke_returns_quickly_with_non_empty_message() {
-    let result = tokio::time::timeout(Duration::from_secs(3), run_gateway()).await;
+    let result = tokio::time::timeout(Duration::from_secs(3), run_gateway(InMemorySessionStore::shared())).await;
     let (code, message) = result.expect("run_gateway should not hang");
     assert!(code == 0 || code == 2);
     assert!(!message.trim().is_empty());
@@ -322,7 +322,7 @@ fn load_profile_system_prompt_with_mixed_present_and_missing_files() {
 #[tokio::test]
 async fn run_gateway_core_fails_when_config_missing() {
     let _home = TempHomeGuard::enter("gateway-core-missing-config");
-    let (code, message) = run_gateway_core().await;
+    let (code, message) = run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("failed reading"));
     assert!(message.contains("config.toml"));
@@ -338,7 +338,7 @@ async fn run_gateway_core_fails_when_config_invalid() {
         "[telegram\ndm_policy = \"pairing\"\n",
     )
     .expect("write invalid config");
-    let (code, message) = run_gateway_core().await;
+    let (code, message) = run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("failed parsing"));
     assert!(message.contains("config.toml"));
@@ -350,7 +350,7 @@ async fn run_gateway_core_fails_when_secrets_missing() {
     let base = home.home.join(".best-claw");
     fs::create_dir_all(&base).expect("mkdir");
     write_gateway_config(&base.join("config.toml"));
-    let (code, message) = run_gateway_core().await;
+    let (code, message) = run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("failed reading"));
     assert!(message.contains("secrets.toml"));
@@ -363,7 +363,7 @@ async fn run_gateway_core_fails_when_telegram_token_empty() {
     fs::create_dir_all(&base).expect("mkdir");
     write_gateway_config(&base.join("config.toml"));
     write_gateway_secrets(&base.join("secrets.toml"), "   ");
-    let (code, message) = run_gateway_core().await;
+    let (code, message) = run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert_eq!(message, "telegram bot token is empty in secrets.toml");
 }
@@ -453,7 +453,7 @@ fn process_bridge_map_tui_result_to_exit_covers_branches() {
 #[tokio::test]
 async fn gateway_mod_run_gateway_core_path_is_callable() {
     let _home = TempHomeGuard::enter("gateway-mod-run-core-path");
-    let (code, message) = crate::app::gateway::run_gateway_core().await;
+    let (code, message) = crate::app::gateway::run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("config.toml"));
 }

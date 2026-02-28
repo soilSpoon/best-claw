@@ -4,9 +4,7 @@ use crate::{
     app,
     core::{
         commands::Command,
-        events::EventBus,
-        runtime::{CommandOutput, ExtensionHandler},
-        state::AppState,
+        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
     },
 };
 
@@ -18,12 +16,7 @@ impl ExtensionHandler for ConfigExtension {
         matches!(command, Command::ConfigCheck)
     }
 
-    async fn handle(
-        &self,
-        command: Command,
-        _event_bus: &EventBus,
-        _state: &tokio::sync::Mutex<AppState>,
-    ) -> CommandOutput {
+    async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
             Command::ConfigCheck => app::run_config_check(),
             _ => (1, "unsupported command for config extension".to_string()),

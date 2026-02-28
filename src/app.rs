@@ -6,11 +6,12 @@ mod onboard;
 pub(crate) mod pairing_store;
 pub(crate) mod skills;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use crate::{
-    core::{pairing::format_pairing_pending_lines, runtime::AppCore},
+    core::{pairing::format_pairing_pending_lines, session::SessionStore},
     domain::{AppCommand, parse_command},
+    kernel::registry::AppBuilder,
     tui::AppState,
 };
 use config_files::{
@@ -120,12 +121,12 @@ pub(crate) async fn run_auth_login_command() -> (i32, String) {
     oauth::run_auth_login().await
 }
 
-pub(crate) async fn run_gateway_command() -> (i32, String) {
-    gateway::run_gateway().await
+pub(crate) async fn run_gateway_command(sessions: Arc<dyn SessionStore>) -> (i32, String) {
+    gateway::run_gateway(sessions).await
 }
 
-pub(crate) async fn run_gateway_core_command() -> (i32, String) {
-    gateway::run_gateway_core().await
+pub(crate) async fn run_gateway_core_command(sessions: Arc<dyn SessionStore>) -> (i32, String) {
+    gateway::run_gateway_core(sessions).await
 }
 
 pub(crate) async fn run_tui_command() -> (i32, String) {
@@ -134,7 +135,7 @@ pub(crate) async fn run_tui_command() -> (i32, String) {
 }
 
 async fn execute_command(command: AppCommand) -> (i32, String) {
-    let core = AppCore::new();
+    let core = AppBuilder::new().build();
     core.dispatch(command).await
 }
 
