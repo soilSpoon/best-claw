@@ -9,7 +9,7 @@ use crate::runtime::{
         SecretsFile, TelegramFileConfig, TelegramSecretsFileConfig, TokenStoreFileConfig,
         TokenStoreSecretsFileConfig, default_config_path, default_pairing_store_path,
         default_secrets_path, default_token_store_path, generate_token_store_key_base64,
-        seed_profile_files_if_missing, write_file,
+        seed_profile_files_if_missing, write_file, write_secret_file,
     },
     oauth::run_auth_login,
 };
@@ -166,7 +166,7 @@ where
     if let Err(err) = write_file(&config_path, &config_content) {
         return (2, err);
     }
-    if let Err(err) = write_file(&secrets_path, &secrets_content) {
+    if let Err(err) = write_secret_file(&secrets_path, &secrets_content) {
         return (2, err);
     }
     if let Err(err) = seed_profile_files_if_missing() {

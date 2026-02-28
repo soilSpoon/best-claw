@@ -10,15 +10,8 @@ use crate::{
         PairingFile, TelegramPendingPairing, approve_pairing_code as approve_pairing_payload,
     },
     kernel::PairingStorePort,
+    runtime::config_files::write_secret_file,
 };
-
-fn write_private_file(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
-    }
-    fs::write(path, content).map_err(|err| format!("failed writing {}: {err}", path.display()))
-}
 
 fn now_epoch_secs() -> u64 {
     std::time::SystemTime::now()
@@ -39,7 +32,7 @@ pub(crate) fn load_pairing_file(path: &Path) -> Result<PairingFile, String> {
 fn save_pairing_file(path: &Path, payload: &PairingFile) -> Result<(), String> {
     let raw = toml::to_string(payload)
         .map_err(|err| format!("failed serializing pairing file: {err}"))?;
-    write_private_file(path, &raw)
+    write_secret_file(path, &raw)
 }
 
 fn generate_pairing_code() -> String {
@@ -121,10 +114,9 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use super::{
-        approve_pairing_code, get_or_create_pending_pairing_code, load_pairing_file,
-        write_private_file,
-    };
+    use crate::runtime::config_files::write_secret_file;
+
+    use super::{approve_pairing_code, get_or_create_pending_pairing_code, load_pairing_file};
 
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -179,7 +171,7 @@ mod tests {
     #[test]
     fn approve_pairing_code_not_found_does_not_change_file() {
         let path = unique_temp_path("pairing-approve-miss");
-        write_private_file(&path, "[telegram]\napproved_ids = [11]\npending = []\n")
+        write_secret_file(&path, "[telegram]\napproved_ids = [11]\npending = []\n")
             .expect("write initial file");
         let before = fs::read_to_string(&path).expect("read before");
 

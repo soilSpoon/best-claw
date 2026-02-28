@@ -1,7 +1,13 @@
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::RngCore;
@@ -93,6 +99,43 @@ pub(crate) fn write_file(path: &Path, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|err| format!("failed writing {}: {err}", path.display()))
 }
 
+#[cfg(unix)]
+fn write_secret_file_impl(path: &Path, content: &str) -> Result<(), String> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    let mut file = options
+        .open(path)
+        .map_err(|err| format!("failed opening {}: {err}", path.display()))?;
+
+    file.write_all(content.as_bytes())
+        .map_err(|err| format!("failed writing {}: {err}", path.display()))?;
+    file.flush()
+        .map_err(|err| format!("failed flushing {}: {err}", path.display()))?;
+
+    let mut permissions = file
+        .metadata()
+        .map_err(|err| format!("failed reading metadata for {}: {err}", path.display()))?
+        .permissions();
+    permissions.set_mode(0o600);
+    fs::set_permissions(path, permissions)
+        .map_err(|err| format!("failed setting permissions on {}: {err}", path.display()))?;
+
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_secret_file_impl(path: &Path, content: &str) -> Result<(), String> {
+    fs::write(path, content).map_err(|err| format!("failed writing {}: {err}", path.display()))
+}
+
+pub(crate) fn write_secret_file(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+    }
+    write_secret_file_impl(path, content)
+}
+
 pub(crate) fn profile_dir_path() -> Result<PathBuf, String> {
     Ok(default_best_claw_dir()?.join("profile"))
 }
@@ -175,6 +218,7 @@ mod tests {
 
     use super::{
         generate_token_store_key_base64, read_toml_file, seed_profile_files_if_missing, write_file,
+        write_secret_file,
     };
 
     fn unique_temp_path(name: &str) -> PathBuf {
@@ -269,5 +313,50 @@ mod tests {
             assert!(profile_dir.join("MEMORY.md").exists());
             assert!(profile_dir.join("IDENTITY.md").exists());
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_secret_file_sets_0600_permissions_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_temp_path("config-write-secret-perms");
+        let path = root.join("a/b/secret.txt");
+        write_secret_file(&path, "secret").expect("write secret file");
+
+        let mode = fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_secret_file_corrects_existing_permissions_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_temp_path("config-write-secret-correct-perms");
+        fs::create_dir_all(&root).expect("create root");
+        let path = root.join("secret.txt");
+
+        fs::write(&path, "initial").expect("write initial");
+        let mut perms = fs::metadata(&path).expect("metadata before").permissions();
+        perms.set_mode(0o644);
+        fs::set_permissions(&path, perms).expect("set 0644");
+
+        write_secret_file(&path, "secret").expect("rewrite secret");
+
+        let mode = fs::metadata(&path)
+            .expect("metadata after")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let _ = fs::remove_dir_all(root);
     }
 }

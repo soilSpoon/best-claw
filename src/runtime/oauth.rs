@@ -19,8 +19,12 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::runtime::config_files::{
-    ConfigFile, SecretsFile, default_config_path, default_secrets_path, read_toml_file, write_file,
+use crate::{
+    kernel::security::constant_time_eq_str,
+    runtime::config_files::{
+        ConfigFile, SecretsFile, default_config_path, default_secrets_path, read_toml_file,
+        write_secret_file,
+    },
 };
 
 const OPENAI_CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -235,7 +239,7 @@ fn handle_callback_http_request(request: &str, expected_state: &str) -> Callback
         .find(|(key, _)| key == "state")
         .map(|(_, value)| value.to_string())
         .unwrap_or_default();
-    if parsed_state != expected_state {
+    if !constant_time_eq_str(&parsed_state, expected_state) {
         return CallbackHttpOutcome {
             status: "400 Bad Request",
             body: "state mismatch",
@@ -488,7 +492,7 @@ where
             return Err("failed to parse authorization code from input".to_string());
         }
         if let Some(found_state) = parsed_state
-            && found_state != state
+            && !constant_time_eq_str(&found_state, state)
         {
             return Err("oauth state mismatch; run login again".to_string());
         }
@@ -594,7 +598,7 @@ where
     };
 
     let token_path = token_store_path(&config);
-    if let Err(err) = write_file(&token_path, &encrypted) {
+    if let Err(err) = write_secret_file(&token_path, &encrypted) {
         return (2, err);
     }
 

@@ -2,6 +2,21 @@ use std::sync::Arc;
 
 use super::{AccessDecision, PairingStorePort, SecurityPolicyPort};
 
+pub fn constant_time_eq_str(a: &str, b: &str) -> bool {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    let max_len = a_bytes.len().max(b_bytes.len());
+    let mut diff = a_bytes.len() ^ b_bytes.len();
+
+    for i in 0..max_len {
+        let left = a_bytes.get(i).copied().unwrap_or(0);
+        let right = b_bytes.get(i).copied().unwrap_or(0);
+        diff |= (left ^ right) as usize;
+    }
+
+    diff == 0
+}
+
 pub struct TelegramSecurityPolicy {
     pub dm_policy: String,
     pub allowlist_users: Vec<String>,
@@ -84,7 +99,7 @@ mod tests {
 
     use crate::{kernel::SecurityPolicyPort, runtime::pairing_store::FilePairingStore};
 
-    use super::TelegramSecurityPolicy;
+    use super::{TelegramSecurityPolicy, constant_time_eq_str};
 
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -178,5 +193,14 @@ mod tests {
         assert!(decision.allowed);
         assert!(decision.user_notice.is_none());
         assert!(decision.event_log.is_none());
+    }
+
+    #[test]
+    fn constant_time_eq_str_matches_and_mismatches() {
+        assert!(constant_time_eq_str("state-123", "state-123"));
+        assert!(!constant_time_eq_str("state-123", "state-124"));
+        assert!(!constant_time_eq_str("state-123", "state-1234"));
+        assert!(!constant_time_eq_str("", "a"));
+        assert!(constant_time_eq_str("", ""));
     }
 }
