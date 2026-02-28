@@ -1,11 +1,9 @@
 use async_trait::async_trait;
 
-use crate::{
-    app,
-    core::{
-        commands::Command,
-        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
-    },
+use crate::runtime::{
+    command::Command,
+    core::{CommandOutput, ExtensionHandler, HandlerContext},
+    entry,
 };
 
 pub struct TuiExtension;
@@ -18,7 +16,7 @@ impl ExtensionHandler for TuiExtension {
 
     async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
-            Command::Tui => app::run_tui_command().await,
+            Command::Tui => entry::run_tui_command().await,
             _ => (1, "unsupported command for tui extension".to_string()),
         }
     }

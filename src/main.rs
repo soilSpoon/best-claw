@@ -3,7 +3,7 @@ fn collect_args() -> Vec<String> {
 }
 
 async fn run_from_args(args: Vec<String>) -> i32 {
-    best_claw::app::run(args).await
+    best_claw::host::run(args).await
 }
 
 async fn run_main<GetArgsFn, ExitFn>(get_args_fn: GetArgsFn, exit_fn: ExitFn)

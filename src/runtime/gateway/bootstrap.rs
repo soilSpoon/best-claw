@@ -4,7 +4,7 @@ use std::{
     sync::mpsc,
 };
 
-use crate::{app::memory::SqliteMemoryStore, core::profile::compose_profile_system_prompt};
+use crate::{core::profile::compose_profile_system_prompt, runtime::memory::SqliteMemoryStore};
 
 use super::deps::{
     GatewayConfigFile, GatewaySecretsFile, GatewaySkillDescriptor, gateway_profile_dir_path,

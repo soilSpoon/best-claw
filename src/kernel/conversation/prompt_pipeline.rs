@@ -1,6 +1,6 @@
 use crate::{
-    app::memory::{HistorySlice, build_turn_text_with_history, resolve_context_window},
     kernel::CompletionRequest,
+    runtime::memory::{HistorySlice, build_turn_text_with_history, resolve_context_window},
 };
 
 use super::{ConversationTurn, build_gateway_completion_request};

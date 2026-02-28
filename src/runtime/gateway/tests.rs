@@ -6,7 +6,15 @@ use std::{
 };
 
 use crate::{
-    app::gateway::{
+    core::{
+        profile::compose_profile_system_prompt, profile::compose_turn_input,
+        session::InMemorySessionStore,
+    },
+    kernel::{
+        Role,
+        conversation::{ConversationTurnResult, build_gateway_completion_request},
+    },
+    runtime::gateway::{
         core::{
             load_profile_system_prompt, now_epoch_secs, read_gateway_startup_files,
             read_profile_markdown, run_gateway_core, validate_telegram_bot_token,
@@ -18,11 +26,6 @@ use crate::{
         },
         process_bridge::map_tui_result_to_exit,
         run_gateway,
-    },
-    core::{profile::compose_profile_system_prompt, session::InMemorySessionStore, profile::compose_turn_input},
-    kernel::{
-        Role,
-        conversation::{ConversationTurnResult, build_gateway_completion_request},
     },
 };
 
@@ -231,7 +234,11 @@ fn format_unknown_control_command_with_empty_command() {
 
 #[tokio::test]
 async fn run_gateway_smoke_returns_quickly_with_non_empty_message() {
-    let result = tokio::time::timeout(Duration::from_secs(3), run_gateway(InMemorySessionStore::shared())).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        run_gateway(InMemorySessionStore::shared()),
+    )
+    .await;
     let (code, message) = result.expect("run_gateway should not hang");
     assert!(code == 0 || code == 2);
     assert!(!message.trim().is_empty());
@@ -453,7 +460,8 @@ fn process_bridge_map_tui_result_to_exit_covers_branches() {
 #[tokio::test]
 async fn gateway_mod_run_gateway_core_path_is_callable() {
     let _home = TempHomeGuard::enter("gateway-mod-run-core-path");
-    let (code, message) = crate::app::gateway::run_gateway_core(InMemorySessionStore::shared()).await;
+    let (code, message) =
+        crate::runtime::gateway::run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("config.toml"));
 }

@@ -1,12 +1,10 @@
 use async_trait::async_trait;
 
-use crate::{
-    app,
-    core::{
-        commands::Command,
-        events::Event,
-        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
-    },
+use crate::runtime::{
+    command::Command,
+    core::{CommandOutput, ExtensionHandler, HandlerContext},
+    entry,
+    events::Event,
 };
 
 pub struct PairingExtension;
@@ -26,13 +24,14 @@ impl ExtensionHandler for PairingExtension {
 
     async fn handle(&self, command: Command, ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
-            Command::PairingList => app::run_pairing_list(),
+            Command::PairingList => entry::run_pairing_list(),
             Command::PairingApprove(code) => {
-                let (exit_code, output) = app::run_pairing_approve(&code);
+                let (exit_code, output) = entry::run_pairing_approve(&code);
                 if exit_code == 0
                     && let Some(sender_id) = approved_sender_id_from_output(&output)
                 {
-                    ctx.event_bus.emit(Event::PairingApproved { sender_id, code });
+                    ctx.event_bus
+                        .emit(Event::PairingApproved { sender_id, code });
                 }
                 (exit_code, output)
             }
@@ -51,12 +50,13 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use crate::core::{
-        commands::Command,
-        events::{Event, EventBus},
-        runtime::{ExtensionHandler, HandlerContext},
-        session::InMemorySessionStore,
-        state::CoreState,
+    use crate::{
+        core::{session::InMemorySessionStore, state::CoreState},
+        runtime::{
+            command::Command,
+            core::{ExtensionHandler, HandlerContext},
+            events::{Event, EventBus},
+        },
     };
 
     use super::{PairingExtension, approved_sender_id_from_output};

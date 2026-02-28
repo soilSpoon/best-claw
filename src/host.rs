@@ -1,143 +1,7 @@
-mod config_files;
-mod gateway;
-pub(crate) mod memory;
-pub(crate) mod oauth;
-mod onboard;
-pub(crate) mod pairing_store;
-pub(crate) mod skills;
-
-use std::{path::PathBuf, sync::Arc};
-
 use crate::{
-    core::{pairing::format_pairing_pending_lines, session::SessionStore},
-    domain::{AppCommand, parse_command},
-    kernel::registry::AppBuilder,
-    tui::AppState,
+    domain::parse_command,
+    runtime::{config_files::seed_profile_files_if_missing, entry},
 };
-use config_files::{
-    ConfigFile, SecretsFile, default_config_path, default_secrets_path, read_toml_file,
-    seed_profile_files_if_missing,
-};
-use pairing_store::{approve_pairing_code, load_pairing_file};
-
-fn validate_config(config: &ConfigFile, secrets: &SecretsFile) -> Result<(), String> {
-    if secrets.telegram.bot_token.trim().is_empty() {
-        return Err("telegram bot token is empty in secrets.toml".to_string());
-    }
-    if config.telegram.dm_policy.trim() != "pairing" {
-        return Err("telegram.dm_policy must be 'pairing'".to_string());
-    }
-    if config.telegram.pairing_store_path.trim().is_empty() {
-        return Err("telegram.pairing_store_path is required".to_string());
-    }
-
-    Ok(())
-}
-
-pub(crate) fn run_config_check() -> (i32, String) {
-    let config_path = match default_config_path() {
-        Ok(path) => path,
-        Err(err) => return (2, err),
-    };
-    let secrets_path = match default_secrets_path() {
-        Ok(path) => path,
-        Err(err) => return (2, err),
-    };
-
-    let config: ConfigFile = match read_toml_file(&config_path) {
-        Ok(cfg) => cfg,
-        Err(err) => return (2, err),
-    };
-    let secrets: SecretsFile = match read_toml_file(&secrets_path) {
-        Ok(value) => value,
-        Err(err) => return (2, err),
-    };
-
-    if let Err(err) = validate_config(&config, &secrets) {
-        return (2, err);
-    }
-
-    (0, "configuration is valid".to_string())
-}
-
-pub(crate) fn run_pairing_list() -> (i32, String) {
-    let config_path = match default_config_path() {
-        Ok(path) => path,
-        Err(err) => return (2, err),
-    };
-    let config: ConfigFile = match read_toml_file(&config_path) {
-        Ok(cfg) => cfg,
-        Err(err) => return (2, err),
-    };
-
-    let pairing_path = PathBuf::from(&config.telegram.pairing_store_path);
-    let payload = match load_pairing_file(&pairing_path) {
-        Ok(value) => value,
-        Err(err) => return (2, err),
-    };
-
-    (0, format_pairing_pending_lines(&payload))
-}
-
-fn render_pairing_approve_result(
-    code: &str,
-    result: Result<Option<String>, String>,
-) -> (i32, String) {
-    match result {
-        Ok(Some(sender_id)) => (
-            0,
-            format!("Approved telegram sender {} for code {}", sender_id, code),
-        ),
-        Ok(None) => (1, format!("pairing code not found: {code}")),
-        Err(err) => (2, err),
-    }
-}
-
-pub(crate) fn run_pairing_approve(code: &str) -> (i32, String) {
-    if code.is_empty() {
-        return (2, "pairing code is required".to_string());
-    }
-
-    let config_path = match default_config_path() {
-        Ok(path) => path,
-        Err(err) => return (2, err),
-    };
-    let config: ConfigFile = match read_toml_file(&config_path) {
-        Ok(cfg) => cfg,
-        Err(err) => return (2, err),
-    };
-
-    let pairing_path = PathBuf::from(&config.telegram.pairing_store_path);
-    let result =
-        approve_pairing_code(&pairing_path, code).map(|value| value.map(|id| id.to_string()));
-    render_pairing_approve_result(code, result)
-}
-
-pub(crate) async fn run_onboard_command() -> (i32, String) {
-    onboard::run_onboard().await
-}
-
-pub(crate) async fn run_auth_login_command() -> (i32, String) {
-    oauth::run_auth_login().await
-}
-
-pub(crate) async fn run_gateway_command(sessions: Arc<dyn SessionStore>) -> (i32, String) {
-    gateway::run_gateway(sessions).await
-}
-
-pub(crate) async fn run_gateway_core_command(sessions: Arc<dyn SessionStore>) -> (i32, String) {
-    gateway::run_gateway_core(sessions).await
-}
-
-pub(crate) async fn run_tui_command() -> (i32, String) {
-    let state = AppState::default();
-    (0, state.render_text())
-}
-
-async fn execute_command(command: AppCommand) -> (i32, String) {
-    let core = AppBuilder::new().build();
-    core.dispatch(command).await
-}
 
 pub async fn run(args: Vec<String>) -> i32 {
     if let Err(err) = seed_profile_files_if_missing() {
@@ -152,7 +16,7 @@ pub async fn run(args: Vec<String>) -> i32 {
         }
     };
 
-    let (code, output) = execute_command(command).await;
+    let (code, output) = entry::execute_command(command).await;
     println!("{output}");
     code
 }
@@ -166,16 +30,22 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use super::{
-        config_files::{
-            CodexFileConfig, ConfigFile, HttpFileConfig, SecretsFile, TelegramFileConfig,
-            TelegramSecretsFileConfig, TokenStoreFileConfig, TokenStoreSecretsFileConfig,
-            default_config_path, default_pairing_store_path, default_secrets_path,
+    use super::run;
+    use crate::{
+        core::pairing::PairingFile,
+        domain::AppCommand,
+        runtime::{
+            config_files::{
+                CodexFileConfig, ConfigFile, HttpFileConfig, SecretsFile, TelegramFileConfig,
+                TelegramSecretsFileConfig, TokenStoreFileConfig, TokenStoreSecretsFileConfig,
+                default_config_path, default_pairing_store_path, default_secrets_path,
+            },
+            entry::{
+                execute_command, render_pairing_approve_result, run_config_check,
+                run_pairing_approve, run_pairing_list, validate_config,
+            },
         },
-        execute_command, render_pairing_approve_result, run, run_config_check, run_pairing_approve,
-        run_pairing_list, validate_config,
     };
-    use crate::{core::pairing::PairingFile, domain::AppCommand};
 
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

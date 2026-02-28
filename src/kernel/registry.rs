@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
 use crate::{
-    core::{
-        runtime::{AppCore, ExtensionHandler},
-        session::{InMemorySessionStore, SessionStore},
-    },
+    core::session::{InMemorySessionStore, SessionStore},
     extensions::{
         auth::AuthExtension, config::ConfigExtension, onboard::OnboardExtension,
         pairing::PairingExtension, telegram_gateway::TelegramGatewayExtension, tui::TuiExtension,
     },
+    runtime::core::{AppCore, ExtensionHandler},
 };
 
 pub struct AppBuilder {
@@ -58,7 +56,7 @@ pub fn default_handlers() -> Vec<Arc<dyn ExtensionHandler>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::core::commands::Command;
+    use crate::runtime::command::Command;
 
     use super::AppBuilder;
 

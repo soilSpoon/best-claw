@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Instant};
 
 use crate::{
-    app::memory::SqliteMemoryStore,
     kernel::{ContentBlock, LlmDriver, Message, Role, SystemPromptPort, ToolRegistryPort},
+    runtime::memory::SqliteMemoryStore,
 };
 
 use super::{ConversationTurn, memory_pipeline, prompt_pipeline, tool_pipeline};

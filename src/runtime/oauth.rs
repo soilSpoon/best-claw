@@ -19,7 +19,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::config_files::{
+use crate::runtime::config_files::{
     ConfigFile, SecretsFile, default_config_path, default_secrets_path, read_toml_file, write_file,
 };
 
@@ -524,7 +524,7 @@ fn build_stored_token(
     })
 }
 
-pub(super) async fn run_oauth_login<F>(mut log: F, allow_manual_input: bool) -> (i32, String)
+pub(crate) async fn run_oauth_login<F>(mut log: F, allow_manual_input: bool) -> (i32, String)
 where
     F: FnMut(String),
 {
@@ -607,7 +607,7 @@ where
     )
 }
 
-pub(super) fn resolve_oauth_access_token(
+pub(crate) fn resolve_oauth_access_token(
     config: &ConfigFile,
     secrets: &SecretsFile,
 ) -> Result<Option<String>, String> {
@@ -643,7 +643,7 @@ pub(super) fn resolve_oauth_access_token(
     Ok(Some(stored.access_token))
 }
 
-pub(super) async fn run_auth_login() -> (i32, String) {
+pub(crate) async fn run_auth_login() -> (i32, String) {
     run_oauth_login(|line| println!("{line}"), true).await
 }
 
@@ -653,7 +653,7 @@ type TestAuthLoginResult = Option<(i32, Vec<String>)>;
 static TEST_AUTH_LOGIN_RESULT: OnceLock<Mutex<TestAuthLoginResult>> = OnceLock::new();
 
 #[cfg(test)]
-pub(super) fn set_test_auth_login_result_for_tui(result: Option<(i32, Vec<String>)>) {
+pub(crate) fn set_test_auth_login_result_for_tui(result: Option<(i32, Vec<String>)>) {
     let lock = TEST_AUTH_LOGIN_RESULT.get_or_init(|| Mutex::new(None));
     *lock.lock().expect("test auth login lock") = result;
 }
@@ -763,18 +763,18 @@ mod tests {
 
     fn test_config(token_path: &str) -> ConfigFile {
         ConfigFile {
-            http: super::super::config_files::HttpFileConfig {
+            http: crate::runtime::config_files::HttpFileConfig {
                 bind_host: "127.0.0.1".to_string(),
                 bind_port: 0,
             },
-            codex: super::super::config_files::CodexFileConfig {
+            codex: crate::runtime::config_files::CodexFileConfig {
                 provider: "openai".to_string(),
                 model: "gpt-4.1-mini".to_string(),
             },
-            token_store: super::super::config_files::TokenStoreFileConfig {
+            token_store: crate::runtime::config_files::TokenStoreFileConfig {
                 path: token_path.to_string(),
             },
-            telegram: super::super::config_files::TelegramFileConfig {
+            telegram: crate::runtime::config_files::TelegramFileConfig {
                 allow_from: Vec::new(),
                 dm_policy: "allow".to_string(),
                 pairing_store_path: String::new(),
@@ -784,10 +784,10 @@ mod tests {
 
     fn test_secrets(key_base64: &str) -> SecretsFile {
         SecretsFile {
-            telegram: super::super::config_files::TelegramSecretsFileConfig {
+            telegram: crate::runtime::config_files::TelegramSecretsFileConfig {
                 bot_token: String::new(),
             },
-            token_store: super::super::config_files::TokenStoreSecretsFileConfig {
+            token_store: crate::runtime::config_files::TokenStoreSecretsFileConfig {
                 key_base64: key_base64.to_string(),
             },
         }

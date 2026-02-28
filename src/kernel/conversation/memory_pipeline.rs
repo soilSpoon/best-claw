@@ -3,11 +3,11 @@ use std::sync::Arc;
 use tokio::{runtime::Handle, task::block_in_place};
 
 use crate::{
-    app::memory::{
+    kernel::{CompletionRequest, LlmDriver, Message as LlmMessage},
+    runtime::memory::{
         CompactConfig, HistorySlice, SqliteMemoryStore, estimate_tokens,
         keep_recent_tokens_for_window, resolve_context_window,
     },
-    kernel::{CompletionRequest, LlmDriver, Message as LlmMessage},
 };
 
 use super::{ConversationTurn, now_epoch_secs};

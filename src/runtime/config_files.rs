@@ -7,11 +7,11 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::RngCore;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub(super) const DEFAULT_CODEX_PROVIDER: &str = "openai";
-pub(super) const DEFAULT_CODEX_MODEL: &str = "gpt-4.1-mini";
+pub(crate) const DEFAULT_CODEX_PROVIDER: &str = "openai";
+pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-4.1-mini";
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct ConfigFile {
+pub(crate) struct ConfigFile {
     pub http: HttpFileConfig,
     pub codex: CodexFileConfig,
     pub token_store: TokenStoreFileConfig,
@@ -19,42 +19,42 @@ pub(super) struct ConfigFile {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct HttpFileConfig {
+pub(crate) struct HttpFileConfig {
     pub bind_host: String,
     pub bind_port: u16,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct CodexFileConfig {
+pub(crate) struct CodexFileConfig {
     pub provider: String,
     pub model: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct TokenStoreFileConfig {
+pub(crate) struct TokenStoreFileConfig {
     pub path: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct TelegramFileConfig {
+pub(crate) struct TelegramFileConfig {
     pub allow_from: Vec<String>,
     pub dm_policy: String,
     pub pairing_store_path: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct SecretsFile {
+pub(crate) struct SecretsFile {
     pub telegram: TelegramSecretsFileConfig,
     pub token_store: TokenStoreSecretsFileConfig,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct TelegramSecretsFileConfig {
+pub(crate) struct TelegramSecretsFileConfig {
     pub bot_token: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct TokenStoreSecretsFileConfig {
+pub(crate) struct TokenStoreSecretsFileConfig {
     pub key_base64: String,
 }
 
@@ -63,29 +63,29 @@ fn default_best_claw_dir() -> Result<PathBuf, String> {
     Ok(home.join(".best-claw"))
 }
 
-pub(super) fn default_config_path() -> Result<PathBuf, String> {
+pub(crate) fn default_config_path() -> Result<PathBuf, String> {
     Ok(default_best_claw_dir()?.join("config.toml"))
 }
 
-pub(super) fn default_secrets_path() -> Result<PathBuf, String> {
+pub(crate) fn default_secrets_path() -> Result<PathBuf, String> {
     Ok(default_best_claw_dir()?.join("secrets.toml"))
 }
 
-pub(super) fn default_token_store_path() -> Result<String, String> {
+pub(crate) fn default_token_store_path() -> Result<String, String> {
     Ok(default_best_claw_dir()?
         .join("oauth.token.enc")
         .to_string_lossy()
         .to_string())
 }
 
-pub(super) fn default_pairing_store_path() -> Result<String, String> {
+pub(crate) fn default_pairing_store_path() -> Result<String, String> {
     Ok(default_best_claw_dir()?
         .join("telegram-pairing.toml")
         .to_string_lossy()
         .to_string())
 }
 
-pub(super) fn write_file(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_file(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
@@ -93,11 +93,11 @@ pub(super) fn write_file(path: &Path, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|err| format!("failed writing {}: {err}", path.display()))
 }
 
-pub(super) fn profile_dir_path() -> Result<PathBuf, String> {
+pub(crate) fn profile_dir_path() -> Result<PathBuf, String> {
     Ok(default_best_claw_dir()?.join("profile"))
 }
 
-pub(super) fn seed_profile_files_if_missing() -> Result<(), String> {
+pub(crate) fn seed_profile_files_if_missing() -> Result<(), String> {
     let profile_dir = profile_dir_path()?;
     fs::create_dir_all(&profile_dir).map_err(|err| {
         format!(
@@ -149,13 +149,13 @@ pub(super) fn seed_profile_files_if_missing() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn read_toml_file<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
+pub(crate) fn read_toml_file<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let content = fs::read_to_string(path)
         .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
     toml::from_str(&content).map_err(|err| format!("failed parsing {}: {err}", path.display()))
 }
 
-pub(super) fn generate_token_store_key_base64() -> String {
+pub(crate) fn generate_token_store_key_base64() -> String {
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)

@@ -82,7 +82,7 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use crate::{app::pairing_store::FilePairingStore, kernel::SecurityPolicyPort};
+    use crate::{kernel::SecurityPolicyPort, runtime::pairing_store::FilePairingStore};
 
     use super::TelegramSecurityPolicy;
 

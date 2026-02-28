@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 
-pub(crate) type AppCommand = crate::core::commands::Command;
+pub(crate) type AppCommand = crate::runtime::command::Command;
 
 #[derive(Parser)]
 #[command(name = "best-claw")]

@@ -5,11 +5,11 @@ use std::{
 
 use rusqlite::{Connection, params};
 
-use super::skills::SkillDescriptor;
 use crate::kernel::{
     MemoryCompactionParams, MemoryHistorySlice, MemorySkillDescriptor, MemorySkillRecord,
     MemoryStatusSnapshot, MemoryStorePort,
 };
+use crate::runtime::skills::SkillDescriptor;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ThreadHandle {

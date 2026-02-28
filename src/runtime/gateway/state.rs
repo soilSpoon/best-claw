@@ -28,7 +28,7 @@ pub(super) struct RuntimeState {
     pub stdin_reader: thread::JoinHandle<()>,
     pub control_rx: tokio::sync::mpsc::Receiver<String>,
     pub shutdown_rx: tokio::sync::mpsc::Receiver<()>,
-    pub runtime: crate::kernel::GatewayRuntimeContext,
+    pub runtime: crate::runtime::gateway_context::GatewayRuntimeContext,
     pub kernel_state: Arc<tokio::sync::Mutex<ConversationKernel>>,
     pub bot: teloxide::Bot,
     pub provider_name: String,

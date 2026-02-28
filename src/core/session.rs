@@ -62,7 +62,9 @@ mod tests {
             channel: "telegram".to_string(),
             user_id: "42".to_string(),
         };
-        let session = Session { data: json!({ "step": "approved" }) };
+        let session = Session {
+            data: json!({ "step": "approved" }),
+        };
 
         store
             .save(key.clone(), session.clone())

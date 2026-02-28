@@ -1,11 +1,9 @@
 use async_trait::async_trait;
 
-use crate::{
-    app,
-    core::{
-        commands::Command,
-        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
-    },
+use crate::runtime::{
+    command::Command,
+    core::{CommandOutput, ExtensionHandler, HandlerContext},
+    entry,
 };
 
 pub struct ConfigExtension;
@@ -18,7 +16,7 @@ impl ExtensionHandler for ConfigExtension {
 
     async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
-            Command::ConfigCheck => app::run_config_check(),
+            Command::ConfigCheck => entry::run_config_check(),
             _ => (1, "unsupported command for config extension".to_string()),
         }
     }

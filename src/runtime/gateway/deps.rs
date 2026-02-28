@@ -4,7 +4,9 @@ use std::{
 };
 
 use crate::{
-    app::{
+    core::pairing::PairingFile,
+    kernel::PairingStorePort,
+    runtime::{
         config_files::{
             ConfigFile, SecretsFile, default_config_path, default_secrets_path, profile_dir_path,
             read_toml_file,
@@ -14,8 +16,6 @@ use crate::{
         pairing_store::{FilePairingStore, approve_pairing_code, load_pairing_file},
         skills::{SkillDescriptor, load_profile_skills},
     },
-    core::pairing::PairingFile,
-    kernel::PairingStorePort,
 };
 
 pub(super) type GatewayConfigFile = ConfigFile;

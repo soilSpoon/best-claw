@@ -253,11 +253,14 @@ mod tests {
     };
     use crate::core::session::InMemorySessionStore;
     use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
-    use crate::kernel::{
-        AccessDecision, CompletionRequest, CompletionResponse, GatewayRuntimeContext, LlmDriver,
-        LlmError, ModelConfigPort, PairingControlPort, SecurityPolicyPort, SystemPromptPort,
-        ToolRegistryPort, ToolsPayload,
-        conversation::{ConversationKernel, ConversationTurnResult},
+    use crate::{
+        kernel::{
+            AccessDecision, CompletionRequest, CompletionResponse, LlmDriver, LlmError,
+            ModelConfigPort, PairingControlPort, SecurityPolicyPort, SystemPromptPort,
+            ToolRegistryPort, ToolsPayload,
+            conversation::{ConversationKernel, ConversationTurnResult},
+        },
+        runtime::gateway_context::GatewayRuntimeContext,
     };
 
     struct StubPrompt;

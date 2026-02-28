@@ -1,7 +1,5 @@
 //! Kernel module - core abstractions for the runtime.
 
-use crate::core::session::SessionStore;
-
 pub mod channel;
 pub mod conversation;
 pub mod provider;
@@ -158,24 +156,6 @@ pub trait PairingControlPort: Send + Sync {
     async fn approve(&self, code: &str) -> Result<String, String>;
 }
 
-#[derive(Clone)]
-pub struct GatewayRuntimeContext {
-    pub model_config: std::sync::Arc<dyn ModelConfigPort>,
-    pub pairing_control: std::sync::Arc<dyn PairingControlPort>,
-    pub dm_policy: String,
-    pub sessions: std::sync::Arc<dyn SessionStore>,
-}
-
-impl GatewayRuntimeContext {
-    pub fn dm_policy(&self) -> &str {
-        &self.dm_policy
-    }
-
-    pub fn sessions(&self) -> std::sync::Arc<dyn SessionStore> {
-        std::sync::Arc::clone(&self.sessions)
-    }
-}
-
 pub trait ChannelPort: Send + Sync {
     fn channel_name(&self) -> &str;
 }
@@ -199,48 +179,8 @@ pub trait ToolRegistryPort: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::session::InMemorySessionStore;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
-    use std::sync::{Arc, Mutex};
-
-    struct DummyModelConfig {
-        model: Mutex<String>,
-    }
-
-    impl DummyModelConfig {
-        fn new(initial: &str) -> Self {
-            Self {
-                model: Mutex::new(initial.to_string()),
-            }
-        }
-    }
-
-    impl ModelConfigPort for DummyModelConfig {
-        fn current_model(&self) -> String {
-            self.model.lock().unwrap().clone()
-        }
-
-        fn update_model(&self, next_model: String) {
-            *self.model.lock().unwrap() = next_model;
-        }
-    }
-
-    #[derive(Default)]
-    struct DummyPairingControl {
-        approved: Mutex<Vec<String>>,
-    }
-
-    #[async_trait::async_trait]
-    impl PairingControlPort for DummyPairingControl {
-        async fn list_pending(&self) -> Result<String, String> {
-            Ok(self.approved.lock().unwrap().join(","))
-        }
-
-        async fn approve(&self, code: &str) -> Result<String, String> {
-            self.approved.lock().unwrap().push(code.to_string());
-            Ok(format!("approved:{code}"))
-        }
-    }
 
     struct DummySecurityPolicy;
 
@@ -413,38 +353,6 @@ mod tests {
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
-    }
-
-    #[test]
-    fn gateway_runtime_context_dm_policy_returns_inner_reference() {
-        let ctx = GatewayRuntimeContext {
-            model_config: Arc::new(DummyModelConfig::new("dummy")),
-            pairing_control: Arc::new(DummyPairingControl::default()),
-            dm_policy: "pairing".to_string(),
-            sessions: InMemorySessionStore::shared(),
-        };
-
-        assert_eq!(ctx.dm_policy(), "pairing");
-    }
-
-    #[test]
-    fn gateway_runtime_context_clone_shares_ports() {
-        let ctx = GatewayRuntimeContext {
-            model_config: Arc::new(DummyModelConfig::new("gpt-1")),
-            pairing_control: Arc::new(DummyPairingControl::default()),
-            dm_policy: "allow".to_string(),
-            sessions: InMemorySessionStore::shared(),
-        };
-        let cloned = ctx.clone();
-
-        cloned.model_config.update_model("gpt-2".to_string());
-        assert_eq!(ctx.model_config.current_model(), "gpt-2");
-
-        let approve = futures::executor::block_on(cloned.pairing_control.approve("abc123"));
-        assert_eq!(approve.unwrap(), "approved:abc123");
-
-        let list = futures::executor::block_on(ctx.pairing_control.list_pending());
-        assert_eq!(list.unwrap(), "abc123");
     }
 
     #[test]

@@ -1,11 +1,9 @@
 use async_trait::async_trait;
 
-use crate::{
-    app,
-    core::{
-        commands::Command,
-        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
-    },
+use crate::runtime::{
+    command::Command,
+    core::{CommandOutput, ExtensionHandler, HandlerContext},
+    entry,
 };
 
 pub struct OnboardExtension;
@@ -18,7 +16,7 @@ impl ExtensionHandler for OnboardExtension {
 
     async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
-            Command::Onboard => app::run_onboard_command().await,
+            Command::Onboard => entry::run_onboard_command().await,
             _ => (1, "unsupported command for onboard extension".to_string()),
         }
     }
@@ -26,7 +24,10 @@ impl ExtensionHandler for OnboardExtension {
 
 #[cfg(test)]
 mod tests {
-    use crate::core::{events::EventBus, session::InMemorySessionStore, state::CoreState};
+    use crate::{
+        core::{session::InMemorySessionStore, state::CoreState},
+        runtime::events::EventBus,
+    };
 
     use super::*;
 

@@ -24,17 +24,17 @@ impl GatewayAdapterRunner for TestAdapterRunner {
 use crate::core::session::{InMemorySessionStore, SessionKey};
 use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
 use crate::{
-    app::{
-        gateway::formatting::format_unknown_control_command, memory::SqliteMemoryStore,
-        skills::SkillDescriptor,
-    },
     kernel::{
-        AccessDecision, CompletionRequest, CompletionResponse, GatewayRuntimeContext, LlmDriver,
-        LlmError, ModelConfigPort, PairingControlPort, SecurityPolicyPort, StreamEvent,
-        SystemPromptPort, ToolRegistryPort, ToolSpec, ToolsPayload,
+        AccessDecision, CompletionRequest, CompletionResponse, LlmDriver, LlmError,
+        ModelConfigPort, PairingControlPort, SecurityPolicyPort, StreamEvent, SystemPromptPort,
+        ToolRegistryPort, ToolSpec, ToolsPayload,
         conversation::{
             ConversationKernel, ConversationTurn, GatewayControlPort, SkillToolRegistry,
         },
+    },
+    runtime::{
+        gateway::formatting::format_unknown_control_command,
+        gateway_context::GatewayRuntimeContext, memory::SqliteMemoryStore, skills::SkillDescriptor,
     },
 };
 
@@ -243,13 +243,13 @@ struct TestPairingControl {
 #[async_trait]
 impl PairingControlPort for TestPairingControl {
     async fn list_pending(&self) -> Result<String, String> {
-        crate::app::pairing_store::load_pairing_file(&self.pairing_path)
+        crate::runtime::pairing_store::load_pairing_file(&self.pairing_path)
             .map(|payload| crate::core::pairing::format_pairing_pending_lines(&payload))
             .map_err(|err| format!("failed to load pairing requests: {err}"))
     }
 
     async fn approve(&self, code: &str) -> Result<String, String> {
-        let (_, message) = crate::app::run_pairing_approve(code);
+        let (_, message) = crate::runtime::entry::run_pairing_approve(code);
         Ok(message)
     }
 }
@@ -1157,7 +1157,10 @@ async fn conversation_kernel_handles_pairing_list_control() {
         session.data["gateway"]["pairing"]["last_pending_snapshot"],
         serde_json::json!(reply)
     );
-    assert_eq!(session.data["gateway"]["pairing"]["last_error"], serde_json::Value::Null);
+    assert_eq!(
+        session.data["gateway"]["pairing"]["last_error"],
+        serde_json::Value::Null
+    );
 }
 
 #[tokio::test]
@@ -1401,7 +1404,7 @@ async fn conversation_kernel_llm_with_memory_compaction_failure_sets_notice() {
 #[tokio::test]
 async fn default_control_handler_auth_login_success_appends_success_log() {
     let _guard = TempEnvGuard::enter("auth-login-success", Some("test-key"));
-    crate::app::oauth::set_test_auth_login_result_for_tui(Some((
+    crate::runtime::oauth::set_test_auth_login_result_for_tui(Some((
         0,
         vec!["oauth login complete; token stored".to_string()],
     )));
@@ -1414,7 +1417,7 @@ async fn default_control_handler_auth_login_success_appends_success_log() {
     let handler = DefaultGatewayControlHandler::new(runtime);
     let logs = GatewayControlPort::handle_control_command(&handler, "auth").await;
 
-    crate::app::oauth::set_test_auth_login_result_for_tui(None);
+    crate::runtime::oauth::set_test_auth_login_result_for_tui(None);
 
     assert_eq!(
         logs,
@@ -1428,7 +1431,7 @@ async fn default_control_handler_auth_login_success_appends_success_log() {
 #[tokio::test]
 async fn default_control_handler_auth_login_failure_does_not_append_success_log() {
     let _guard = TempEnvGuard::enter("auth-login-failure", Some("test-key"));
-    crate::app::oauth::set_test_auth_login_result_for_tui(Some((
+    crate::runtime::oauth::set_test_auth_login_result_for_tui(Some((
         1,
         vec!["oauth login failed".to_string()],
     )));
@@ -1441,7 +1444,7 @@ async fn default_control_handler_auth_login_failure_does_not_append_success_log(
     let handler = DefaultGatewayControlHandler::new(runtime);
     let logs = GatewayControlPort::handle_control_command(&handler, "auth").await;
 
-    crate::app::oauth::set_test_auth_login_result_for_tui(None);
+    crate::runtime::oauth::set_test_auth_login_result_for_tui(None);
 
     assert_eq!(logs, vec!["oauth login failed".to_string()]);
 }
@@ -1449,10 +1452,10 @@ async fn default_control_handler_auth_login_failure_does_not_append_success_log(
 #[tokio::test]
 async fn default_control_handler_pairing_approve_success_with_real_file() {
     let _guard = TempEnvGuard::enter("pairing-approve-success", Some("test-key"));
-    let config_path = crate::app::config_files::default_config_path().expect("config path");
-    let secrets_path = crate::app::config_files::default_secrets_path().expect("secrets path");
+    let config_path = crate::runtime::config_files::default_config_path().expect("config path");
+    let secrets_path = crate::runtime::config_files::default_secrets_path().expect("secrets path");
     let pairing_path = PathBuf::from(
-        crate::app::config_files::default_pairing_store_path().expect("pairing path"),
+        crate::runtime::config_files::default_pairing_store_path().expect("pairing path"),
     );
 
     if let Some(parent) = config_path.parent() {
@@ -1488,7 +1491,8 @@ async fn run_gateway_core_with_executor_success_path() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 
@@ -1513,7 +1517,8 @@ async fn run_gateway_core_with_executor_fails_when_driver_creation_fails() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("Missing API key"));
 }
@@ -1533,7 +1538,8 @@ async fn run_gateway_core_with_executor_logs_skills_discovery_warnings_when_skil
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 
@@ -1561,7 +1567,8 @@ async fn run_gateway_core_with_executor_restores_enabled_skills() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 
@@ -1584,7 +1591,8 @@ async fn run_gateway_core_with_executor_fails_when_startup_files_missing() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("config.toml"));
 }
@@ -1602,7 +1610,8 @@ async fn run_gateway_core_with_executor_fails_when_bot_token_empty() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert_eq!(message, "telegram bot token is empty in secrets.toml");
 }
@@ -1622,7 +1631,8 @@ async fn run_gateway_core_with_executor_fails_when_profile_markdown_is_unreadabl
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("failed reading"));
     assert!(message.contains("AGENTS.md"));
@@ -1649,7 +1659,8 @@ async fn run_gateway_core_with_executor_works_when_dm_policy_is_not_pairing() {
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 }
@@ -1668,7 +1679,8 @@ async fn run_gateway_core_with_executor_logs_memory_disabled_when_db_path_is_dir
         logs: Arc::clone(&logs),
     };
 
-    let (code, message) = run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
+    let (code, message) =
+        run_gateway_core_with_executor(&executor, InMemorySessionStore::shared()).await;
     assert_eq!(code, 0);
     assert_eq!(message, "gateway stopped");
 
@@ -1718,10 +1730,10 @@ async fn conversation_kernel_handles_pairing_list_control_error() {
 #[tokio::test]
 async fn conversation_kernel_handles_pairing_approve_control() {
     let _guard = TempEnvGuard::enter("kernel-pairing-approve", Some("test-key"));
-    let config_path = crate::app::config_files::default_config_path().expect("config path");
-    let secrets_path = crate::app::config_files::default_secrets_path().expect("secrets path");
+    let config_path = crate::runtime::config_files::default_config_path().expect("config path");
+    let secrets_path = crate::runtime::config_files::default_secrets_path().expect("secrets path");
     let pairing_path = PathBuf::from(
-        crate::app::config_files::default_pairing_store_path().expect("pairing path"),
+        crate::runtime::config_files::default_pairing_store_path().expect("pairing path"),
     );
 
     if let Some(parent) = config_path.parent() {
@@ -1765,13 +1777,16 @@ async fn conversation_kernel_handles_pairing_approve_control() {
         session.data["gateway"]["pairing"]["last_approved_result"],
         serde_json::json!(reply)
     );
-    assert_eq!(session.data["gateway"]["pairing"]["last_error"], serde_json::Value::Null);
+    assert_eq!(
+        session.data["gateway"]["pairing"]["last_error"],
+        serde_json::Value::Null
+    );
 }
 
 #[tokio::test]
 async fn conversation_kernel_handles_auth_control_success() {
     let _guard = TempEnvGuard::enter("kernel-auth-control-success", Some("test-key"));
-    crate::app::oauth::set_test_auth_login_result_for_tui(Some((
+    crate::runtime::oauth::set_test_auth_login_result_for_tui(Some((
         0,
         vec!["oauth login complete; token stored".to_string()],
     )));
@@ -1790,7 +1805,7 @@ async fn conversation_kernel_handles_auth_control_success() {
     );
     let result = kernel.handle_turn(turn("auth")).await;
 
-    crate::app::oauth::set_test_auth_login_result_for_tui(None);
+    crate::runtime::oauth::set_test_auth_login_result_for_tui(None);
 
     assert!(!result.blocked);
     assert_eq!(result.reply.as_deref(), Some("oauth login succeeded"));
@@ -1807,13 +1822,16 @@ async fn conversation_kernel_handles_auth_control_success() {
         session.data["gateway"]["auth"]["status"],
         serde_json::json!("logged_in")
     );
-    assert_eq!(session.data["gateway"]["auth"]["last_error"], serde_json::Value::Null);
+    assert_eq!(
+        session.data["gateway"]["auth"]["last_error"],
+        serde_json::Value::Null
+    );
 }
 
 #[tokio::test]
 async fn conversation_kernel_handles_auth_control_failure_uses_last_line() {
     let _guard = TempEnvGuard::enter("kernel-auth-control-fail", Some("test-key"));
-    crate::app::oauth::set_test_auth_login_result_for_tui(Some((
+    crate::runtime::oauth::set_test_auth_login_result_for_tui(Some((
         2,
         vec!["line one".to_string(), "line two".to_string()],
     )));
@@ -1832,7 +1850,7 @@ async fn conversation_kernel_handles_auth_control_failure_uses_last_line() {
     );
     let result = kernel.handle_turn(turn("auth")).await;
 
-    crate::app::oauth::set_test_auth_login_result_for_tui(None);
+    crate::runtime::oauth::set_test_auth_login_result_for_tui(None);
 
     assert!(!result.blocked);
     assert_eq!(result.reply.as_deref(), Some("line two"));
@@ -1845,6 +1863,12 @@ async fn conversation_kernel_handles_auth_control_failure_uses_last_line() {
         .await
         .expect("session load")
         .expect("session exists");
-    assert_eq!(session.data["gateway"]["auth"]["status"], serde_json::json!("error"));
-    assert_eq!(session.data["gateway"]["auth"]["last_error"], serde_json::json!("line two"));
+    assert_eq!(
+        session.data["gateway"]["auth"]["status"],
+        serde_json::json!("error")
+    );
+    assert_eq!(
+        session.data["gateway"]["auth"]["last_error"],
+        serde_json::json!("line two")
+    );
 }

@@ -1,11 +1,14 @@
 use crate::{
-    app::memory::{SqliteMemoryStore, resolve_context_window},
     core::{
         gateway_control::GatewayControlCommand,
         session::{Session, SessionKey},
     },
     extensions::telegram_gateway::parse_gateway_control_command,
-    kernel::{GatewayRuntimeContext, SecurityPolicyPort},
+    kernel::SecurityPolicyPort,
+    runtime::{
+        gateway_context::GatewayRuntimeContext,
+        memory::{SqliteMemoryStore, resolve_context_window},
+    },
 };
 
 use serde_json::{Map, Value};
@@ -240,8 +243,13 @@ pub(crate) async fn run_control_routing(
         Session::default()
     };
 
-    let control_result =
-        handle_control_command(runtime, memory_store, control_command.clone(), &turn.chat_id).await;
+    let control_result = handle_control_command(
+        runtime,
+        memory_store,
+        control_command.clone(),
+        &turn.chat_id,
+    )
+    .await;
 
     if should_persist_session {
         update_gateway_session_for_control(

@@ -3,7 +3,7 @@ use std::{
     io::{self, Write},
 };
 
-use super::{
+use crate::runtime::{
     config_files::{
         CodexFileConfig, ConfigFile, DEFAULT_CODEX_MODEL, DEFAULT_CODEX_PROVIDER, HttpFileConfig,
         SecretsFile, TelegramFileConfig, TelegramSecretsFileConfig, TokenStoreFileConfig,
@@ -192,7 +192,7 @@ where
     (0, "onboarding complete".to_string())
 }
 
-pub(super) async fn run_onboard() -> (i32, String) {
+pub(crate) async fn run_onboard() -> (i32, String) {
     run_onboard_with(&mut prompt, &mut run_auth_login).await
 }
 

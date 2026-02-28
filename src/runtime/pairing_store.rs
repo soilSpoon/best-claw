@@ -74,7 +74,7 @@ pub(crate) fn get_or_create_pending_pairing_code(
     Ok(code)
 }
 
-pub(super) fn approve_pairing_code(path: &Path, code: &str) -> Result<Option<i64>, String> {
+pub(crate) fn approve_pairing_code(path: &Path, code: &str) -> Result<Option<i64>, String> {
     let mut payload = load_pairing_file(path)?;
     let approved = approve_pairing_payload(&mut payload, code);
     if approved.is_none() {

@@ -2,11 +2,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::core::{
-    commands::Command,
-    events::EventBus,
-    session::SessionStore,
-    state::CoreState,
+use crate::{
+    core::{session::SessionStore, state::CoreState},
+    runtime::{command::Command, events::EventBus},
 };
 
 pub type CommandOutput = (i32, String);
@@ -32,10 +30,7 @@ pub struct AppCore {
 }
 
 impl AppCore {
-    pub fn new(
-        handlers: Vec<Arc<dyn ExtensionHandler>>,
-        sessions: Arc<dyn SessionStore>,
-    ) -> Self {
+    pub fn new(handlers: Vec<Arc<dyn ExtensionHandler>>, sessions: Arc<dyn SessionStore>) -> Self {
         Self {
             event_bus: EventBus::new(),
             state: tokio::sync::Mutex::new(CoreState::default()),
@@ -77,10 +72,9 @@ mod tests {
 
     use async_trait::async_trait;
 
-    use crate::core::{
-        commands::Command,
-        events::Event,
-        session::InMemorySessionStore,
+    use crate::{
+        core::session::InMemorySessionStore,
+        runtime::{command::Command, events::Event},
     };
 
     use super::{AppCore, CommandOutput, EventBus, ExtensionHandler, HandlerContext};

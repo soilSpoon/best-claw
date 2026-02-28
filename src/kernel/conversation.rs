@@ -7,11 +7,14 @@ use async_trait::async_trait;
 use chrono::{Local, Utc};
 
 use crate::{
-    app::{memory::SqliteMemoryStore, oauth::run_auth_login_for_tui, skills::SkillDescriptor},
     core::{gateway_control::GatewayControlCommand, profile::compose_turn_input},
     kernel::{
-        CompletionRequest, GatewayRuntimeContext, LlmDriver, Message as LlmMessage,
-        SecurityPolicyPort, SystemPromptPort, ToolRegistryPort, ToolSpec, ToolsPayload,
+        CompletionRequest, LlmDriver, Message as LlmMessage, SecurityPolicyPort, SystemPromptPort,
+        ToolRegistryPort, ToolSpec, ToolsPayload,
+    },
+    runtime::{
+        gateway_context::GatewayRuntimeContext, memory::SqliteMemoryStore,
+        oauth::run_auth_login_for_tui, skills::SkillDescriptor,
     },
 };
 

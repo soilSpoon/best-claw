@@ -10,12 +10,12 @@ use teloxide::Bot;
 use crate::{
     core::{pairing::format_pairing_pending_lines, session::SessionStore},
     kernel::{
-        ChannelPort, DriverConfig, GatewayRuntimeContext, ModelConfigPort, PairingControlPort,
-        SecurityPolicyPort, SystemPromptPort, TelegramChannelPort, TelegramSecurityPolicy,
-        ToolRegistryPort,
+        ChannelPort, DriverConfig, ModelConfigPort, PairingControlPort, SecurityPolicyPort,
+        SystemPromptPort, TelegramChannelPort, TelegramSecurityPolicy, ToolRegistryPort,
         conversation::{ConversationKernel, SkillToolRegistry, StaticSystemPrompt},
         create_driver,
     },
+    runtime::gateway_context::GatewayRuntimeContext,
 };
 
 use super::{

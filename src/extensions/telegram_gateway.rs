@@ -1,12 +1,12 @@
 use async_trait::async_trait;
 
 use crate::{
-    app,
-    core::{
-        commands::Command,
+    core::gateway_control::GatewayControlCommand,
+    runtime::{
+        command::Command,
+        core::{CommandOutput, ExtensionHandler, HandlerContext},
+        entry,
         events::Event,
-        gateway_control::GatewayControlCommand,
-        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
     },
 };
 
@@ -57,8 +57,8 @@ impl ExtensionHandler for TelegramGatewayExtension {
     async fn handle(&self, command: Command, ctx: HandlerContext<'_>) -> CommandOutput {
         ctx.event_bus.emit(Event::GatewayStarted);
         let result = match command {
-            Command::Gateway => app::run_gateway_command(ctx.sessions.clone()).await,
-            Command::GatewayCore => app::run_gateway_core_command(ctx.sessions.clone()).await,
+            Command::Gateway => entry::run_gateway_command(ctx.sessions.clone()).await,
+            Command::GatewayCore => entry::run_gateway_core_command(ctx.sessions.clone()).await,
             _ => (
                 1,
                 "unsupported command for telegram gateway extension".to_string(),
@@ -79,13 +79,15 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use crate::core::{
-        commands::Command,
-        events::{Event, EventBus},
-        gateway_control::GatewayControlCommand,
-        runtime::{ExtensionHandler, HandlerContext},
-        session::InMemorySessionStore,
-        state::CoreState,
+    use crate::{
+        core::{
+            gateway_control::GatewayControlCommand, session::InMemorySessionStore, state::CoreState,
+        },
+        runtime::{
+            command::Command,
+            core::{ExtensionHandler, HandlerContext},
+            events::{Event, EventBus},
+        },
     };
 
     use super::{TelegramGatewayExtension, parse_gateway_control_command};

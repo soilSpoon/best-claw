@@ -1,11 +1,9 @@
 use async_trait::async_trait;
 
-use crate::{
-    app,
-    core::{
-        commands::Command,
-        runtime::{CommandOutput, ExtensionHandler, HandlerContext},
-    },
+use crate::runtime::{
+    command::Command,
+    core::{CommandOutput, ExtensionHandler, HandlerContext},
+    entry,
 };
 
 pub struct AuthExtension;
@@ -18,7 +16,7 @@ impl ExtensionHandler for AuthExtension {
 
     async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
         match command {
-            Command::AuthLogin => app::run_auth_login_command().await,
+            Command::AuthLogin => entry::run_auth_login_command().await,
             _ => (1, "unsupported command for auth extension".to_string()),
         }
     }
@@ -26,7 +24,10 @@ impl ExtensionHandler for AuthExtension {
 
 #[cfg(test)]
 mod tests {
-    use crate::core::{events::EventBus, session::InMemorySessionStore, state::CoreState};
+    use crate::{
+        core::{session::InMemorySessionStore, state::CoreState},
+        runtime::events::EventBus,
+    };
 
     use super::*;
 
