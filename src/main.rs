@@ -16,7 +16,7 @@ where
 }
 
 #[cfg(not(test))]
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     run_main(collect_args, |code| std::process::exit(code)).await;
 }

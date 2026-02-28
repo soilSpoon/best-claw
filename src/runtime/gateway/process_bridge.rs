@@ -37,13 +37,16 @@ impl InProcessGatewayExecutor {
 impl GatewayCoreExecutor for InProcessGatewayExecutor {
     fn spawn_log_writer(&self, log_rx: mpsc::Receiver<String>) -> thread::JoinHandle<()> {
         let tui_log_tx = self.tui_log_tx.clone();
-        thread::spawn(move || {
-            for line in log_rx {
-                if tui_log_tx.send(line).is_err() {
-                    break;
+        thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                for line in log_rx {
+                    if tui_log_tx.send(line).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
+            })
+            .expect("failed to spawn log writer thread")
     }
 
     fn spawn_stdin_reader(
@@ -59,20 +62,23 @@ impl GatewayCoreExecutor for InProcessGatewayExecutor {
             guard.take()
         };
 
-        thread::spawn(move || {
-            let Some(mut command_rx) = receiver.take() else {
-                let _ = shutdown_tx.blocking_send(());
-                return;
-            };
+        thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let Some(mut command_rx) = receiver.take() else {
+                    let _ = shutdown_tx.blocking_send(());
+                    return;
+                };
 
-            while let Some(command) = command_rx.blocking_recv() {
-                if control_tx.blocking_send(command).is_err() {
-                    break;
+                while let Some(command) = command_rx.blocking_recv() {
+                    if control_tx.blocking_send(command).is_err() {
+                        break;
+                    }
                 }
-            }
 
-            let _ = shutdown_tx.blocking_send(());
-        })
+                let _ = shutdown_tx.blocking_send(());
+            })
+            .expect("failed to spawn stdin reader thread")
     }
 
     async fn run_telegram_adapter(
@@ -90,7 +96,10 @@ pub(super) async fn run_gateway(sessions: std::sync::Arc<dyn SessionStore>) -> (
 
     let executor = InProcessGatewayExecutor::new(tui_log_tx, tui_control_rx);
 
-    let tui_thread = thread::spawn(move || run_gateway_tui(tui_log_rx, tui_control_tx));
+    let tui_thread = thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || run_gateway_tui(tui_log_rx, tui_control_tx))
+        .expect("failed to spawn gateway tui thread");
 
     let gateway_result = core::run_gateway_core_with_executor(&executor, sessions).await;
 

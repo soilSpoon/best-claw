@@ -45,18 +45,16 @@ pub struct AppState {
     pub input_buffer: String,
     pub focus: FocusPane,
     pub cpu_percent: Option<f32>,
-    pub memory_mb: Option<u64>,
+    pub memory_mb: Option<f64>,
     pub memory_metric_label: &'static str,
     pub last_resource_update: Option<Instant>,
-    pub sys: System,
+    pub sys: Option<System>,
     pub pid: Pid,
 }
 
 impl Default for AppState {
     fn default() -> Self {
-        let mut sys = System::new();
         let pid = get_current_pid().unwrap_or_else(|_| Pid::from_u32(std::process::id()));
-        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
 
         Self {
             status: "ready".to_string(),
@@ -71,7 +69,7 @@ impl Default for AppState {
             memory_mb: None,
             memory_metric_label: "memory",
             last_resource_update: None,
-            sys,
+            sys: None,
             pid,
         }
     }
@@ -90,7 +88,7 @@ pub fn current_time_hms() -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn parse_vmmap_footprint_mb(text: &str) -> Option<u64> {
+fn parse_vmmap_footprint_mb(text: &str) -> Option<f64> {
     for line in text.lines() {
         let trimmed = line.trim();
         if !trimmed.starts_with("Physical footprint:") {
@@ -99,13 +97,13 @@ fn parse_vmmap_footprint_mb(text: &str) -> Option<u64> {
         let value_part = trimmed.split(':').nth(1)?.trim();
         let kb_part = value_part.strip_suffix('K')?.trim();
         let kb = kb_part.replace(',', "").parse::<u64>().ok()?;
-        return Some(kb / 1024);
+        return Some(kb as f64 / 1024.0);
     }
     None
 }
 
 #[cfg(target_os = "macos")]
-fn try_physical_footprint_mb() -> Option<u64> {
+fn try_physical_footprint_mb() -> Option<f64> {
     let output = Command::new("vmmap")
         .arg("-summary")
         .arg(std::process::id().to_string())
@@ -134,11 +132,11 @@ impl AppState {
     }
 
     pub fn refresh_resources(&mut self) {
-        self.sys
-            .refresh_processes(ProcessesToUpdate::Some(&[self.pid]), true);
-        if let Some(process) = self.sys.process(self.pid) {
+        let sys = self.sys.get_or_insert_with(System::new);
+        sys.refresh_processes(ProcessesToUpdate::Some(&[self.pid]), true);
+        if let Some(process) = sys.process(self.pid) {
             self.cpu_percent = Some(process.cpu_usage());
-            self.memory_mb = Some(process.memory() / (1024 * 1024));
+            self.memory_mb = Some(process.memory() as f64 / (1024.0 * 1024.0));
             #[cfg(target_os = "macos")]
             if let Some(footprint_mb) = try_physical_footprint_mb() {
                 self.memory_mb = Some(footprint_mb);
@@ -154,7 +152,7 @@ impl AppState {
             .unwrap_or_else(|| "n/a".to_string());
         let memory = self
             .memory_mb
-            .map(|value| format!("{value} MB"))
+            .map(|value| format!("{value:.2} MB"))
             .unwrap_or_else(|| "n/a".to_string());
         format!("cpu={cpu} {}={memory}", self.memory_metric_label)
     }
@@ -263,6 +261,7 @@ mod tests {
         assert_eq!(state.memory_mb, None);
         assert_eq!(state.memory_metric_label, "memory");
         assert_eq!(state.last_resource_update, None);
+        assert!(state.sys.is_none());
     }
 
     #[test]
@@ -310,10 +309,10 @@ mod tests {
     fn resource_summary_uses_values_when_present() {
         let state = AppState {
             cpu_percent: Some(12.34),
-            memory_mb: Some(512),
+            memory_mb: Some(512.0),
             ..AppState::default()
         };
-        assert_eq!(state.resource_summary(), "cpu=12.3% memory=512 MB");
+        assert_eq!(state.resource_summary(), "cpu=12.3% memory=512.00 MB");
     }
 
     #[test]
@@ -458,18 +457,21 @@ mod tests {
             ..AppState::default()
         };
 
+        assert!(state.sys.is_none());
         state.refresh_resources();
 
         assert!(state.last_resource_update.is_some());
         assert!(state.cpu_percent.is_some());
         assert!(state.memory_mb.is_some());
+        assert!(state.sys.is_some());
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn parse_vmmap_footprint_mb_parses_kb_with_commas() {
         let text = "header\nPhysical footprint:         1,234 K\nfooter";
-        assert_eq!(parse_vmmap_footprint_mb(text), Some(1));
+        let value = parse_vmmap_footprint_mb(text).expect("parsed footprint");
+        assert!((value - 1.205078125).abs() < f64::EPSILON);
     }
 
     #[cfg(target_os = "macos")]
