@@ -6,20 +6,24 @@ use std::{
 use rusqlite::{Connection, params};
 
 use super::skills::SkillDescriptor;
+use crate::kernel::{
+    MemoryHistorySlice, MemorySkillDescriptor, MemorySkillRecord, MemoryStatusSnapshot,
+    MemoryStorePort,
+};
 
 #[derive(Debug, Clone)]
-pub(super) struct ThreadHandle {
+pub(crate) struct ThreadHandle {
     pub thread_id: String,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct HistorySlice {
+pub(crate) struct HistorySlice {
     pub summary: Option<String>,
     pub recent: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct StatusSnapshot {
+pub(crate) struct StatusSnapshot {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub total_tokens: i64,
@@ -30,7 +34,7 @@ pub(super) struct StatusSnapshot {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct CompactConfig {
+pub(crate) struct CompactConfig {
     pub max_history_messages: usize,
     pub token_threshold_ratio: f64,
     pub max_source_chars: usize,
@@ -49,7 +53,7 @@ impl Default for CompactConfig {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct SkillRecord {
+pub(crate) struct SkillRecord {
     pub skill_name: String,
     pub version: Option<String>,
     pub source: Option<String>,
@@ -57,7 +61,7 @@ pub(super) struct SkillRecord {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct SqliteMemoryStore {
+pub(crate) struct SqliteMemoryStore {
     db_path: PathBuf,
 }
 
@@ -82,9 +86,31 @@ impl SqliteMemoryStore {
         Ok(store)
     }
 
+    pub(crate) fn compact_thread_if_needed_with(
+        &self,
+        thread_id: &str,
+        keep_recent_tokens: u32,
+        context_window: u32,
+        cfg: &CompactConfig,
+        summarizer: &mut dyn FnMut(&str) -> Result<String, String>,
+    ) -> Result<bool, String> {
+        self.compact_thread_if_needed(thread_id, keep_recent_tokens, context_window, cfg, |source| {
+            summarizer(source)
+        })
+    }
+
     fn open_connection(&self) -> Result<Connection, String> {
-        Connection::open(&self.db_path)
-            .map_err(|err| format!("failed opening {}: {err}", self.db_path.display()))
+        let conn = Connection::open(&self.db_path)
+            .map_err(|err| format!("failed opening {}: {err}", self.db_path.display()))?;
+        conn.execute_batch(
+            "
+            PRAGMA temp_store = FILE;
+            PRAGMA cache_size = -512;
+            PRAGMA mmap_size = 0;
+            ",
+        )
+        .map_err(|err| format!("failed applying sqlite pragmas: {err}"))?;
+        Ok(conn)
     }
 
     fn init_schema(&self) -> Result<(), String> {
@@ -582,15 +608,153 @@ impl SqliteMemoryStore {
     }
 }
 
-pub(super) fn resolve_context_window(_model: &str) -> u32 {
+impl MemoryStorePort for SqliteMemoryStore {
+    fn get_or_create_thread(
+        &self,
+        user_id: &str,
+        channel: &str,
+        external_thread_id: &str,
+        now_epoch: i64,
+    ) -> Result<String, String> {
+        Ok(
+            SqliteMemoryStore::get_or_create_thread(
+                self,
+                user_id,
+                channel,
+                external_thread_id,
+                now_epoch,
+            )?
+            .thread_id,
+        )
+    }
+
+    fn insert_message(
+        &self,
+        thread_id: &str,
+        role: &str,
+        content: &str,
+        is_summary: bool,
+        metadata_json: Option<&str>,
+        created_at: i64,
+    ) -> Result<(), String> {
+        SqliteMemoryStore::insert_message(
+            self,
+            thread_id,
+            role,
+            content,
+            is_summary,
+            metadata_json,
+            created_at,
+        )
+    }
+
+    fn load_history_slice(
+        &self,
+        thread_id: &str,
+        keep_recent_tokens: u32,
+    ) -> Result<MemoryHistorySlice, String> {
+        let slice = SqliteMemoryStore::load_history_slice(self, thread_id, keep_recent_tokens)?;
+        Ok(MemoryHistorySlice {
+            summary: slice.summary,
+            recent: slice.recent,
+        })
+    }
+
+    fn update_usage(
+        &self,
+        thread_id: &str,
+        estimated_input_tokens: u32,
+        provider_prompt_tokens: u32,
+        provider_completion_tokens: u32,
+        now_epoch: i64,
+    ) -> Result<(), String> {
+        SqliteMemoryStore::update_usage(
+            self,
+            thread_id,
+            estimated_input_tokens,
+            provider_prompt_tokens,
+            provider_completion_tokens,
+            now_epoch,
+        )
+    }
+
+    fn sync_skills_registry(&self, skills: &[MemorySkillDescriptor]) -> Result<(), String> {
+        let local = skills
+            .iter()
+            .map(|s| SkillDescriptor {
+                name: s.name.clone(),
+                version: s.version.clone(),
+                source: s.source.clone(),
+            })
+            .collect::<Vec<SkillDescriptor>>();
+        SqliteMemoryStore::sync_skills_registry(self, &local)
+    }
+
+    fn enabled_skills(&self) -> Result<Vec<MemorySkillRecord>, String> {
+        Ok(SqliteMemoryStore::enabled_skills(self)?
+            .into_iter()
+            .map(|s| MemorySkillRecord {
+                skill_name: s.skill_name,
+                version: s.version,
+                source: s.source,
+                enabled: s.enabled,
+            })
+            .collect())
+    }
+
+    fn compact_thread_if_needed(
+        &self,
+        thread_id: &str,
+        keep_recent_tokens: u32,
+        context_window: u32,
+        max_history_messages: usize,
+        token_threshold_ratio: f64,
+        max_source_chars: usize,
+        max_summary_chars: usize,
+        summarizer: &mut dyn FnMut(&str) -> Result<String, String>,
+    ) -> Result<bool, String> {
+        let cfg = CompactConfig {
+            max_history_messages,
+            token_threshold_ratio,
+            max_source_chars,
+            max_summary_chars,
+        };
+        self.compact_thread_if_needed_with(
+            thread_id,
+            keep_recent_tokens,
+            context_window,
+            &cfg,
+            summarizer,
+        )
+    }
+
+    fn thread_status(
+        &self,
+        thread_id: &str,
+        context_window: u32,
+    ) -> Result<MemoryStatusSnapshot, String> {
+        let snapshot = SqliteMemoryStore::thread_status(self, thread_id, context_window)?;
+        Ok(MemoryStatusSnapshot {
+            input_tokens: snapshot.input_tokens,
+            output_tokens: snapshot.output_tokens,
+            total_tokens: snapshot.total_tokens,
+            context_window: snapshot.context_window,
+            pressure_percent: snapshot.pressure_percent,
+            pressure_label: snapshot.pressure_label,
+            compaction_count: snapshot.compaction_count,
+        })
+    }
+}
+
+pub(crate) fn resolve_context_window(_model: &str) -> u32 {
     128_000
 }
 
-pub(super) fn keep_recent_tokens_for_window(context_window: u32) -> u32 {
+pub(crate) fn keep_recent_tokens_for_window(context_window: u32) -> u32 {
     (20_000_u32).min(((context_window as f64) * 0.25) as u32)
 }
 
-pub(super) fn estimate_tokens(text: &str) -> u32 {
+pub(crate) fn estimate_tokens(text: &str) -> u32 {
     ((text.chars().count() as u32) / 4).saturating_add(4)
 }
 
@@ -608,7 +772,7 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
     input.chars().take(max_chars).collect::<String>()
 }
 
-pub(super) fn build_turn_text_with_history(
+pub(crate) fn build_turn_text_with_history(
     history: Option<&HistorySlice>,
     current_user_text: &str,
     system_prompt: &str,
@@ -659,9 +823,53 @@ pub(super) fn build_turn_text_with_history(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{
+        ffi::OsString,
+        fs,
+        path::PathBuf,
+        sync::{MutexGuard, atomic::{AtomicU64, Ordering}},
+    };
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct HomeEnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        previous_home: Option<OsString>,
+    }
+
+    impl HomeEnvGuard {
+        fn enter_with_home(home: &PathBuf) -> Self {
+            let lock = crate::test_support::env_lock();
+            let previous_home = std::env::var_os("HOME");
+            unsafe {
+                std::env::set_var("HOME", home);
+            }
+            Self {
+                _lock: lock,
+                previous_home,
+            }
+        }
+    }
+
+    impl Drop for HomeEnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.previous_home {
+                    Some(value) => std::env::set_var("HOME", value),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+    }
+
+    fn temp_home_path(name: &str) -> PathBuf {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "best_claw_memory_home_{name}_{}_{}",
+            std::process::id(),
+            seq
+        ))
+    }
 
     fn temp_store() -> SqliteMemoryStore {
         let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -678,6 +886,80 @@ mod tests {
     }
 
     #[test]
+    fn open_default_uses_temp_home_and_initializes_schema() {
+        let home = temp_home_path("open-default-ok");
+        fs::create_dir_all(&home).expect("create temp home");
+        let _guard = HomeEnvGuard::enter_with_home(&home);
+
+        let store = SqliteMemoryStore::open_default().expect("open default store");
+        let thread = store
+            .get_or_create_thread("user", "telegram", "chat", 1)
+            .expect("create thread");
+
+        assert_eq!(thread.thread_id, "tg:chat:chat");
+        assert!(home.join(".best-claw").join("memory.db").exists());
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn open_default_returns_error_when_dot_best_claw_is_file() {
+        let home = temp_home_path("open-default-fail");
+        fs::create_dir_all(&home).expect("create temp home");
+        fs::write(home.join(".best-claw"), "not-a-directory").expect("write blocker file");
+        let _guard = HomeEnvGuard::enter_with_home(&home);
+
+        let err = SqliteMemoryStore::open_default().expect_err("open default should fail");
+        assert!(err.contains("failed creating"));
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn build_turn_text_can_drop_all_recent_history_under_tight_budget() {
+        let history = HistorySlice {
+            summary: None,
+            recent: vec![("user".to_string(), "x".repeat(2000))],
+        };
+
+        let rendered = build_turn_text_with_history(Some(&history), "current", "", 16);
+
+        assert!(!rendered.contains("[history_recent]"));
+        assert!(rendered.contains("[current_turn]"));
+        assert!(rendered.contains("current"));
+    }
+
+    #[test]
+    fn load_history_slice_empty_thread_returns_no_summary_and_no_recent() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("empty", "telegram", "chat-empty-history", 1)
+            .expect("thread");
+
+        let slice = store
+            .load_history_slice(&thread.thread_id, 10_000)
+            .expect("load history slice");
+
+        assert!(slice.summary.is_none());
+        assert!(slice.recent.is_empty());
+    }
+
+    #[test]
+    fn build_turn_text_with_summary_only_omits_recent_block() {
+        let history = HistorySlice {
+            summary: Some("summary-only".to_string()),
+            recent: Vec::new(),
+        };
+
+        let rendered = build_turn_text_with_history(Some(&history), "current", "system", 128_000);
+
+        assert!(rendered.contains("[history_summary]"));
+        assert!(rendered.contains("summary-only"));
+        assert!(!rendered.contains("[history_recent]"));
+        assert!(rendered.contains("[current_turn]"));
+    }
+
+    #[test]
     fn estimate_tokens_basics() {
         assert_eq!(estimate_tokens(""), 4);
         assert_eq!(estimate_tokens("abcd"), 5);
@@ -688,6 +970,22 @@ mod tests {
     fn keep_recent_tokens_clamps() {
         assert_eq!(keep_recent_tokens_for_window(4_000), 1_000);
         assert_eq!(keep_recent_tokens_for_window(200_000), 20_000);
+    }
+
+    #[test]
+    fn keep_recent_tokens_for_zero_window_is_zero() {
+        assert_eq!(keep_recent_tokens_for_window(0), 0);
+    }
+
+    #[test]
+    fn resolve_context_window_returns_fixed_default() {
+        assert_eq!(resolve_context_window("any-model"), 128_000);
+    }
+
+    #[test]
+    fn truncate_chars_handles_exact_and_over_limit() {
+        assert_eq!(truncate_chars("abcd", 4), "abcd");
+        assert_eq!(truncate_chars("abcdef", 4), "abcd");
     }
 
     #[test]
@@ -762,6 +1060,56 @@ mod tests {
     }
 
     #[test]
+    fn load_history_slice_trims_recent_by_token_budget() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("trim-user", "telegram", "chat-trim", 1)
+            .expect("thread");
+
+        store
+            .insert_message(&thread.thread_id, "user", &"a".repeat(40), false, None, 10)
+            .expect("insert m1");
+        store
+            .insert_message(
+                &thread.thread_id,
+                "assistant",
+                &"b".repeat(40),
+                false,
+                None,
+                11,
+            )
+            .expect("insert m2");
+        store
+            .insert_message(&thread.thread_id, "user", &"c".repeat(40), false, None, 12)
+            .expect("insert m3");
+
+        let slice = store
+            .load_history_slice(&thread.thread_id, 20)
+            .expect("load history slice");
+
+        assert_eq!(slice.recent.len(), 1);
+        assert!(slice.recent[0].1.starts_with('c'));
+    }
+
+    #[test]
+    fn build_turn_text_trims_history_when_over_context_window() {
+        let history = HistorySlice {
+            summary: None,
+            recent: vec![
+                ("user".to_string(), "old".repeat(100)),
+                ("assistant".to_string(), "middle".repeat(100)),
+                ("user".to_string(), "new".repeat(100)),
+            ],
+        };
+
+        let rendered = build_turn_text_with_history(Some(&history), "current", "", 200);
+
+        assert!(!rendered.contains("oldold"));
+        assert!(rendered.contains("newnew"));
+        assert!(rendered.contains("[current_turn]"));
+    }
+
+    #[test]
     fn update_usage_accumulates_and_prefers_provider_prompt_tokens() {
         let store = temp_store();
         let thread = store
@@ -787,6 +1135,31 @@ mod tests {
         assert_eq!(input, 120);
         assert_eq!(output, 15);
         assert_eq!(total, 135);
+    }
+
+    #[test]
+    fn update_usage_uses_estimated_when_provider_prompt_zero() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("2", "telegram", "chat-b2", 1)
+            .expect("thread");
+
+        store
+            .update_usage(&thread.thread_id, 50, 0, 7, 10)
+            .expect("update usage");
+
+        let conn = store.open_connection().expect("open conn");
+        let (input, output, total): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT input_tokens, output_tokens, total_tokens FROM usage_stats WHERE thread_id = ?1",
+                params![thread.thread_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("query usage row");
+
+        assert_eq!(input, 50);
+        assert_eq!(output, 7);
+        assert_eq!(total, 57);
     }
 
     #[test]
@@ -880,6 +1253,219 @@ mod tests {
     }
 
     #[test]
+    fn compact_thread_noop_when_no_non_summary_messages() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("11", "telegram", "chat-empty", 1)
+            .expect("thread");
+
+        store
+            .insert_message(&thread.thread_id, "summary", "already summarized", true, None, 10)
+            .expect("insert summary");
+
+        let compacted = store
+            .compact_thread_if_needed(
+                &thread.thread_id,
+                100,
+                128_000,
+                &CompactConfig::default(),
+                |_source| Ok("unused".to_string()),
+            )
+            .expect("compact thread");
+
+        assert!(!compacted);
+    }
+
+    #[test]
+    fn compact_thread_noop_when_below_thresholds() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("12", "telegram", "chat-small", 1)
+            .expect("thread");
+
+        for i in 0..3 {
+            store
+                .insert_message(
+                    &thread.thread_id,
+                    "user",
+                    &format!("short-{i}"),
+                    false,
+                    None,
+                    10 + i,
+                )
+                .expect("insert message");
+        }
+
+        let cfg = CompactConfig {
+            max_history_messages: 10,
+            token_threshold_ratio: 0.9,
+            max_source_chars: 12_000,
+            max_summary_chars: 2_000,
+        };
+
+        let compacted = store
+            .compact_thread_if_needed(&thread.thread_id, 100, 128_000, &cfg, |_source| {
+                Ok("unused".to_string())
+            })
+            .expect("compact thread");
+
+        assert!(!compacted);
+    }
+
+    #[test]
+    fn compact_thread_noop_when_all_messages_fit_recent_budget() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("13", "telegram", "chat-cut-zero", 1)
+            .expect("thread");
+
+        for i in 0..3 {
+            store
+                .insert_message(&thread.thread_id, "user", "tiny", false, None, 10 + i)
+                .expect("insert message");
+        }
+
+        let cfg = CompactConfig {
+            max_history_messages: 2,
+            token_threshold_ratio: 0.1,
+            max_source_chars: 12_000,
+            max_summary_chars: 2_000,
+        };
+
+        let compacted = store
+            .compact_thread_if_needed(&thread.thread_id, 10_000, 64, &cfg, |_source| {
+                Ok("unused".to_string())
+            })
+            .expect("compact thread");
+
+        assert!(!compacted);
+    }
+
+    #[test]
+    fn compact_thread_noop_when_triggered_but_only_one_message() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("14", "telegram", "chat-single", 1)
+            .expect("thread");
+
+        store
+            .insert_message(&thread.thread_id, "user", "only-message", false, None, 10)
+            .expect("insert message");
+
+        let cfg = CompactConfig {
+            max_history_messages: 0,
+            token_threshold_ratio: 0.0,
+            max_source_chars: 12_000,
+            max_summary_chars: 2_000,
+        };
+
+        let compacted = store
+            .compact_thread_if_needed(&thread.thread_id, 0, 128_000, &cfg, |_source| {
+                Ok("unused".to_string())
+            })
+            .expect("compact thread");
+
+        assert!(!compacted);
+
+        let conn = store.open_connection().expect("open conn");
+        let summary_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND is_summary = 1",
+                params![thread.thread_id],
+                |row| row.get(0),
+            )
+            .expect("query summary count");
+        assert_eq!(summary_count, 0);
+    }
+
+    #[test]
+    fn compact_thread_triggers_by_token_ratio_and_inserts_summary() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("15", "telegram", "chat-token-trigger", 1)
+            .expect("thread");
+
+        store
+            .insert_message(&thread.thread_id, "user", "first", false, None, 10)
+            .expect("insert first");
+        store
+            .insert_message(&thread.thread_id, "assistant", "second", false, None, 11)
+            .expect("insert second");
+        store
+            .insert_message(&thread.thread_id, "user", "third", false, None, 12)
+            .expect("insert third");
+
+        let cfg = CompactConfig {
+            max_history_messages: 100,
+            token_threshold_ratio: 0.3,
+            max_source_chars: 12_000,
+            max_summary_chars: 2_000,
+        };
+
+        let mut summarizer_calls = 0;
+        let compacted = store
+            .compact_thread_if_needed_with(&thread.thread_id, 8, 40, &cfg, &mut |source| {
+                summarizer_calls += 1;
+                assert!(source.contains("USER: first"));
+                assert!(source.contains("ASSISTANT: second"));
+                assert!(!source.contains("USER: third"));
+                Ok("token-trigger-summary".to_string())
+            })
+            .expect("compact thread");
+
+        assert!(compacted);
+        assert_eq!(summarizer_calls, 1);
+
+        let conn = store.open_connection().expect("open conn");
+        let summary_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND is_summary = 1",
+                params![thread.thread_id],
+                |row| row.get(0),
+            )
+            .expect("query summary count");
+        assert_eq!(summary_count, 1);
+
+        let remaining_non_summary: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND is_summary = 0",
+                params![thread.thread_id],
+                |row| row.get(0),
+            )
+            .expect("query non-summary count");
+        assert_eq!(remaining_non_summary, 1);
+    }
+
+    #[test]
+    fn thread_status_reflects_aggregated_usage_after_multiple_updates() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("16", "telegram", "chat-status-agg", 1)
+            .expect("thread");
+
+        store
+            .update_usage(&thread.thread_id, 10, 0, 3, 1)
+            .expect("update usage 1");
+        store
+            .update_usage(&thread.thread_id, 999, 20, 5, 2)
+            .expect("update usage 2");
+        store
+            .update_usage(&thread.thread_id, 7, 0, 0, 3)
+            .expect("update usage 3");
+
+        let snapshot = store
+            .thread_status(&thread.thread_id, 100)
+            .expect("status snapshot");
+
+        assert_eq!(snapshot.input_tokens, 37);
+        assert_eq!(snapshot.output_tokens, 8);
+        assert_eq!(snapshot.total_tokens, 45);
+        assert_eq!(snapshot.pressure_percent, 45.0);
+        assert_eq!(snapshot.pressure_label, "low");
+        assert_eq!(snapshot.compaction_count, 0);
+    }
+
+    #[test]
     fn skills_registry_sync_and_enable_state_work() {
         let store = temp_store();
 
@@ -935,6 +1521,18 @@ mod tests {
     }
 
     #[test]
+    fn sync_skills_registry_noop_for_empty_list() {
+        let store = temp_store();
+        store.sync_skills_registry(&[]).expect("empty sync ok");
+
+        let conn = store.open_connection().expect("open conn");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM skills_registry", [], |row| row.get(0))
+            .expect("count rows");
+        assert_eq!(count, 0);
+    }
+
+    #[test]
     fn thread_status_reports_pressure_and_compaction_count() {
         let store = temp_store();
         let thread = store
@@ -960,5 +1558,178 @@ mod tests {
         assert_eq!(snapshot.total_tokens, 60_000);
         assert_eq!(snapshot.pressure_label, "medium");
         assert_eq!(snapshot.compaction_count, 2);
+    }
+
+    #[test]
+    fn thread_status_covers_pressure_labels_and_zero_context_window() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("9", "telegram", "chat-pressure", 1)
+            .expect("thread");
+
+        store
+            .update_usage(&thread.thread_id, 100, 0, 0, 1)
+            .expect("update usage");
+
+        let low = store
+            .thread_status(&thread.thread_id, 1_000)
+            .expect("status low");
+        assert_eq!(low.pressure_label, "low");
+
+        let high = store
+            .thread_status(&thread.thread_id, 120)
+            .expect("status high");
+        assert_eq!(high.pressure_label, "high");
+
+        let critical = store
+            .thread_status(&thread.thread_id, 110)
+            .expect("status critical");
+        assert_eq!(critical.pressure_label, "critical");
+
+        let zero = store
+            .thread_status(&thread.thread_id, 0)
+            .expect("status zero");
+        assert_eq!(zero.pressure_percent, 0.0);
+        assert_eq!(zero.pressure_label, "low");
+    }
+
+    #[test]
+    fn thread_status_handles_missing_usage_and_boundary_labels() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("17", "telegram", "chat-status-boundaries", 1)
+            .expect("thread");
+
+        store
+            .insert_message(&thread.thread_id, "summary", "summary-only", true, None, 2)
+            .expect("insert summary");
+
+        let empty_usage = store
+            .thread_status(&thread.thread_id, 1_000)
+            .expect("status without usage row");
+        assert_eq!(empty_usage.input_tokens, 0);
+        assert_eq!(empty_usage.output_tokens, 0);
+        assert_eq!(empty_usage.total_tokens, 0);
+        assert_eq!(empty_usage.compaction_count, 1);
+
+        store
+            .update_usage(&thread.thread_id, 0, 85, 0, 3)
+            .expect("set 85 percent usage");
+
+        let at_85 = store
+            .thread_status(&thread.thread_id, 100)
+            .expect("status at 85");
+        assert_eq!(at_85.pressure_percent, 85.0);
+        assert_eq!(at_85.pressure_label, "high");
+
+        store
+            .update_usage(&thread.thread_id, 0, 15, 0, 4)
+            .expect("set 100 percent usage");
+        let at_100 = store
+            .thread_status(&thread.thread_id, 100)
+            .expect("status at 100");
+        assert_eq!(at_100.pressure_percent, 100.0);
+        assert_eq!(at_100.pressure_label, "critical");
+    }
+
+    #[test]
+    fn update_usage_saturates_single_call_total_tokens() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("18", "telegram", "chat-usage-overflow", 1)
+            .expect("thread");
+
+        store
+            .update_usage(&thread.thread_id, u32::MAX, 0, u32::MAX, 5)
+            .expect("update usage");
+
+        let conn = store.open_connection().expect("open conn");
+        let (input, output, total): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT input_tokens, output_tokens, total_tokens FROM usage_stats WHERE thread_id = ?1",
+                params![thread.thread_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("query usage row");
+
+        assert_eq!(input, i64::from(u32::MAX));
+        assert_eq!(output, i64::from(u32::MAX));
+        assert_eq!(total, i64::from(u32::MAX));
+    }
+
+    #[test]
+    fn load_history_slice_keeps_first_message_when_budget_is_zero() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("19", "telegram", "chat-history-zero-budget", 1)
+            .expect("thread");
+
+        store
+            .insert_message(
+                &thread.thread_id,
+                "user",
+                "this message is longer than the zero budget",
+                false,
+                None,
+                10,
+            )
+            .expect("insert message");
+
+        let slice = store
+            .load_history_slice(&thread.thread_id, 0)
+            .expect("load history");
+
+        assert_eq!(slice.recent.len(), 1);
+        assert_eq!(slice.recent[0].0, "user");
+    }
+
+    #[test]
+    fn compact_thread_respects_max_chars_for_source_and_summary() {
+        let store = temp_store();
+        let thread = store
+            .get_or_create_thread("20", "telegram", "chat-compact-truncate", 1)
+            .expect("thread");
+
+        store
+            .insert_message(&thread.thread_id, "user", &"a".repeat(80), false, None, 10)
+            .expect("insert first");
+        store
+            .insert_message(&thread.thread_id, "assistant", &"b".repeat(80), false, None, 11)
+            .expect("insert second");
+        store
+            .insert_message(&thread.thread_id, "user", "tail", false, None, 12)
+            .expect("insert third");
+
+        let cfg = CompactConfig {
+            max_history_messages: 2,
+            token_threshold_ratio: 0.0,
+            max_source_chars: 40,
+            max_summary_chars: 16,
+        };
+
+        let mut captured_source_len = 0_usize;
+        let compacted = store
+            .compact_thread_if_needed_with(&thread.thread_id, 5, 1_000, &cfg, &mut |source| {
+                captured_source_len = source.chars().count();
+                Ok("x".repeat(64))
+            })
+            .expect("compact thread");
+
+        assert!(compacted);
+        assert_eq!(captured_source_len, 40);
+
+        let conn = store.open_connection().expect("open conn");
+        let summary_content: String = conn
+            .query_row(
+                "SELECT content FROM messages WHERE thread_id = ?1 AND is_summary = 1",
+                params![thread.thread_id],
+                |row| row.get(0),
+            )
+            .expect("summary content");
+
+        assert_eq!(
+            summary_content,
+            format!("[Compaction summary]\n{}", "x".repeat(16))
+        );
     }
 }

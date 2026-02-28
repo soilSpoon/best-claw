@@ -1,24 +1,22 @@
 mod config_files;
 mod gateway;
-mod memory;
-mod oauth;
+pub(crate) mod memory;
+pub(crate) mod oauth;
 mod onboard;
 pub(crate) mod pairing_store;
-mod skills;
+pub(crate) mod skills;
 
 use std::path::PathBuf;
 
 use crate::{
-    domain::{AppCommand, format_pairing_pending_lines, parse_command},
-    tui::TuiModel,
+    core::{pairing::format_pairing_pending_lines, runtime::AppCore},
+    domain::{AppCommand, parse_command},
+    tui::AppState,
 };
 use config_files::{
     ConfigFile, SecretsFile, default_config_path, default_secrets_path, read_toml_file,
     seed_profile_files_if_missing,
 };
-use gateway::{run_gateway, run_gateway_core};
-use oauth::run_auth_login;
-use onboard::run_onboard;
 use pairing_store::{approve_pairing_code, load_pairing_file};
 
 fn validate_config(config: &ConfigFile, secrets: &SecretsFile) -> Result<(), String> {
@@ -35,7 +33,7 @@ fn validate_config(config: &ConfigFile, secrets: &SecretsFile) -> Result<(), Str
     Ok(())
 }
 
-fn run_config_check() -> (i32, String) {
+pub(crate) fn run_config_check() -> (i32, String) {
     let config_path = match default_config_path() {
         Ok(path) => path,
         Err(err) => return (2, err),
@@ -61,7 +59,7 @@ fn run_config_check() -> (i32, String) {
     (0, "configuration is valid".to_string())
 }
 
-fn run_pairing_list() -> (i32, String) {
+pub(crate) fn run_pairing_list() -> (i32, String) {
     let config_path = match default_config_path() {
         Ok(path) => path,
         Err(err) => return (2, err),
@@ -94,7 +92,7 @@ fn render_pairing_approve_result(
     }
 }
 
-pub(super) fn run_pairing_approve(code: &str) -> (i32, String) {
+pub(crate) fn run_pairing_approve(code: &str) -> (i32, String) {
     if code.is_empty() {
         return (2, "pairing code is required".to_string());
     }
@@ -114,20 +112,30 @@ pub(super) fn run_pairing_approve(code: &str) -> (i32, String) {
     render_pairing_approve_result(code, result)
 }
 
+pub(crate) async fn run_onboard_command() -> (i32, String) {
+    onboard::run_onboard().await
+}
+
+pub(crate) async fn run_auth_login_command() -> (i32, String) {
+    oauth::run_auth_login().await
+}
+
+pub(crate) async fn run_gateway_command() -> (i32, String) {
+    gateway::run_gateway().await
+}
+
+pub(crate) async fn run_gateway_core_command() -> (i32, String) {
+    gateway::run_gateway_core().await
+}
+
+pub(crate) async fn run_tui_command() -> (i32, String) {
+    let state = AppState::default();
+    (0, state.render_text())
+}
+
 async fn execute_command(command: AppCommand) -> (i32, String) {
-    match command {
-        AppCommand::Onboard => run_onboard().await,
-        AppCommand::AuthLogin => run_auth_login().await,
-        AppCommand::Gateway => run_gateway().await,
-        AppCommand::GatewayCore => run_gateway_core().await,
-        AppCommand::ConfigCheck => run_config_check(),
-        AppCommand::PairingList => run_pairing_list(),
-        AppCommand::PairingApprove(code) => run_pairing_approve(&code),
-        AppCommand::Tui => {
-            let model = TuiModel::default();
-            (0, model.render_text())
-        }
-    }
+    let core = AppCore::new();
+    core.dispatch(command).await
 }
 
 pub async fn run(args: Vec<String>) -> i32 {
@@ -166,7 +174,7 @@ mod tests {
         execute_command, render_pairing_approve_result, run, run_config_check, run_pairing_approve,
         run_pairing_list, validate_config,
     };
-    use crate::domain::{AppCommand, PairingFile};
+    use crate::{core::pairing::PairingFile, domain::AppCommand};
 
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

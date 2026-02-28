@@ -6,7 +6,7 @@ use std::{
 use rand::RngCore;
 
 use crate::{
-    domain::{
+    core::pairing::{
         PairingFile, TelegramPendingPairing, approve_pairing_code as approve_pairing_payload,
     },
     kernel::PairingStorePort,

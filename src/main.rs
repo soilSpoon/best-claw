@@ -39,10 +39,10 @@ mod tests {
     }
 
     fn with_temp_home<T>(name: &str, f: impl FnOnce() -> T) -> T {
-        let lock = ENV_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("lock env mutation");
+        let lock = match ENV_LOCK.get_or_init(|| Mutex::new(())).lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         let home = unique_temp_path(name);
         fs::create_dir_all(&home).expect("create temp home");
         let previous: Option<OsString> = std::env::var_os("HOME");
@@ -92,14 +92,40 @@ mod tests {
     }
 
     #[test]
-    fn run_from_args_executes_tui_for_unknown_command() {
+    fn run_from_args_unknown_command_returns_two() {
         with_temp_home("run-from-args", || {
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
             let code = runtime.block_on(run_from_args(vec![
                 "best-claw".to_string(),
                 "unknown-subcommand".to_string(),
             ]));
-            assert_eq!(code, 0);
+            assert_eq!(code, 2);
+        });
+    }
+
+    #[test]
+    fn run_from_args_config_check_without_files_returns_two() {
+        with_temp_home("run-from-args-config-check-missing", || {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let code = runtime.block_on(run_from_args(vec![
+                "best-claw".to_string(),
+                "config".to_string(),
+                "check".to_string(),
+            ]));
+            assert_eq!(code, 2);
+        });
+    }
+
+    #[test]
+    fn run_from_args_pairing_list_without_files_returns_two() {
+        with_temp_home("run-from-args-pairing-list-missing", || {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let code = runtime.block_on(run_from_args(vec![
+                "best-claw".to_string(),
+                "pairing".to_string(),
+                "list".to_string(),
+            ]));
+            assert_eq!(code, 2);
         });
     }
 }

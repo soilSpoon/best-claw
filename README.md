@@ -1,6 +1,6 @@
 # best-claw
 
-best-claw is a simple Telegram DM gateway that replies through a Codex model.
+best-claw is a Telegram DM gateway that replies through a Codex model.
 
 ## Minimal Operations Guide
 
@@ -23,7 +23,7 @@ cargo run -- pairing list
 cargo run -- pairing approve <code>
 ```
 
-4. Optional: OAuth login (single command)
+4. Optional: OAuth login
 
 ```bash
 cargo run -- auth
@@ -38,6 +38,39 @@ cargo run -- gateway
 6. Stop gateway
 
 - Press `q` in the gateway TUI.
+
+## Architecture Overview (core + extensions)
+
+- `src/core` owns shared runtime contracts and state:
+  - command/event types
+  - event bus
+  - runtime state
+  - `AppCore` command dispatch
+- `src/extensions` owns command handlers:
+  - each extension declares which commands it handles
+  - each handler executes the command and can emit runtime events
+- `src/domain.rs` is CLI parsing focused and maps CLI input to core commands.
+
+## Explicit Command/Event Flow
+
+1. CLI args are parsed in `domain.rs` into a core command.
+2. `AppCore` stores `last_command` and dispatches to the first matching extension handler.
+3. Extensions run command behavior and emit events as needed (for example gateway start/stop, pairing approved).
+
+## Command-to-Extension Mapping
+
+- `onboard` → `OnboardExtension`
+- `auth` → `AuthExtension`
+- `config check` → `ConfigExtension`
+- `pairing list`, `pairing approve <code>` → `PairingExtension`
+- `gateway`, `gateway-core` → `TelegramGatewayExtension`
+- default/no recognized command → `TuiExtension`
+
+## Breaking Change Notice
+
+- Internal architecture was refactored to explicit core/extensions boundaries (`src/core`, `src/extensions`).
+- Runtime command handling is now extension-based through `AppCore` dispatch.
+- Operator-facing CLI commands and operational flow remain the same.
 
 ## Telegram DM Policy
 

@@ -432,4 +432,130 @@ mod tests {
 
         assert_eq!(result, (9, "oauth failed".to_string()));
     }
+
+    #[test]
+    fn run_onboard_with_yes_with_spaces_runs_auth() {
+        let (home, previous, lock) = setup_temp_home("onboard-yes-spaces");
+
+        let answers = ["bot-token", "provider-x", "model-y", " YES "];
+        let mut idx = 0usize;
+        let mut prompt_fn = |_: &str, _: Option<&str>| {
+            let value = answers
+                .get(idx)
+                .map(|s| s.to_string())
+                .ok_or_else(|| "missing test answer".to_string())?;
+            idx += 1;
+            Ok(value)
+        };
+        let mut auth_calls = 0usize;
+        let mut auth_fn = || {
+            auth_calls += 1;
+            std::future::ready((0, "oauth ok".to_string()))
+        };
+
+        let runtime = tokio::runtime::Runtime::new().expect("create runtime");
+        let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
+        teardown_temp_home(home, previous, lock);
+
+        assert_eq!(result, (0, "onboarding complete".to_string()));
+        assert_eq!(auth_calls, 1);
+    }
+
+    #[test]
+    fn run_onboard_with_provider_prompt_error_returns_early() {
+        let (home, previous, lock) = setup_temp_home("onboard-provider-prompt-error");
+
+        let mut prompt_calls = 0usize;
+        let mut prompt_fn = |_: &str, _: Option<&str>| {
+            prompt_calls += 1;
+            match prompt_calls {
+                1 => Ok("bot-token".to_string()),
+                _ => Err("provider prompt failed".to_string()),
+            }
+        };
+        let mut auth_calls = 0usize;
+        let mut auth_fn = || {
+            auth_calls += 1;
+            std::future::ready((0, "oauth ok".to_string()))
+        };
+
+        let runtime = tokio::runtime::Runtime::new().expect("create runtime");
+        let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
+
+        let config_path = home.join(".best-claw/config.toml");
+        let secrets_path = home.join(".best-claw/secrets.toml");
+        let config_exists = config_path.exists();
+        let secrets_exists = secrets_path.exists();
+        teardown_temp_home(home, previous, lock);
+
+        assert_eq!(result, (2, "provider prompt failed".to_string()));
+        assert_eq!(auth_calls, 0);
+        assert!(!config_exists);
+        assert!(!secrets_exists);
+    }
+
+    #[test]
+    fn run_onboard_with_oauth_prompt_error_returns_after_writes() {
+        let (home, previous, lock) = setup_temp_home("onboard-oauth-prompt-error");
+
+        let answers = ["bot-token", "provider-x", "model-y"];
+        let mut idx = 0usize;
+        let mut prompt_fn = |_: &str, _: Option<&str>| {
+            if let Some(answer) = answers.get(idx) {
+                idx += 1;
+                return Ok((*answer).to_string());
+            }
+            Err("oauth prompt failed".to_string())
+        };
+        let mut auth_calls = 0usize;
+        let mut auth_fn = || {
+            auth_calls += 1;
+            std::future::ready((0, "oauth ok".to_string()))
+        };
+
+        let runtime = tokio::runtime::Runtime::new().expect("create runtime");
+        let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
+
+        let config_path = home.join(".best-claw/config.toml");
+        let secrets_path = home.join(".best-claw/secrets.toml");
+        let config_exists = config_path.exists();
+        let secrets_exists = secrets_path.exists();
+        teardown_temp_home(home, previous, lock);
+
+        assert_eq!(result, (2, "oauth prompt failed".to_string()));
+        assert_eq!(auth_calls, 0);
+        assert!(config_exists);
+        assert!(secrets_exists);
+    }
+
+    #[test]
+    fn run_onboard_with_bot_token_prompt_error_returns_early() {
+        let (home, previous, lock) = setup_temp_home("onboard-bot-token-prompt-error");
+
+        let mut prompt_calls = 0usize;
+        let mut prompt_fn = |_: &str, _: Option<&str>| {
+            prompt_calls += 1;
+            Err("bot token prompt failed".to_string())
+        };
+        let mut auth_calls = 0usize;
+        let mut auth_fn = || {
+            auth_calls += 1;
+            std::future::ready((0, "oauth ok".to_string()))
+        };
+
+        let runtime = tokio::runtime::Runtime::new().expect("create runtime");
+        let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
+
+        let config_path = home.join(".best-claw/config.toml");
+        let secrets_path = home.join(".best-claw/secrets.toml");
+        let config_exists = config_path.exists();
+        let secrets_exists = secrets_path.exists();
+        teardown_temp_home(home, previous, lock);
+
+        assert_eq!(result, (2, "bot token prompt failed".to_string()));
+        assert_eq!(prompt_calls, 1);
+        assert_eq!(auth_calls, 0);
+        assert!(!config_exists);
+        assert!(!secrets_exists);
+    }
 }

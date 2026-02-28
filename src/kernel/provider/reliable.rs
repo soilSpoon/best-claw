@@ -347,4 +347,89 @@ mod tests {
             panic!("Expected AllFailed error");
         }
     }
+
+    #[tokio::test]
+    async fn test_stream_all_failed_and_capabilities() {
+        let failing = Arc::new(MockDriver::new("failing-stream", 0));
+        let reliable = ReliableDriver::new(vec![(
+            "failing-stream".to_string(),
+            failing as Arc<dyn LlmDriver>,
+        )])
+        .with_max_retries(1)
+        .with_base_backoff_ms(1);
+
+        let request = CompletionRequest {
+            model: "gpt-4".to_string(),
+            messages: vec![],
+            max_tokens: Some(64),
+            temperature: Some(0.0),
+            stream: true,
+        };
+
+        let err = match reliable.stream(&request, None).await {
+            Ok(_) => panic!("stream should fail"),
+            Err(err) => err,
+        };
+        match err {
+            LlmError::AllFailed { attempts } => {
+                assert_eq!(attempts.len(), 1);
+                assert!(attempts[0].contains("failing-stream/gpt-4"));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+
+        assert!(reliable.supports_tools());
+        assert!(!reliable.supports_vision());
+        assert_eq!(reliable.provider_name(), "reliable");
+    }
+
+    #[tokio::test]
+    async fn test_context_overflow_short_circuits_model_chain() {
+        struct OverflowDriver;
+        #[async_trait]
+        impl LlmDriver for OverflowDriver {
+            async fn complete(
+                &self,
+                _request: &CompletionRequest,
+                _tools: Option<&ToolsPayload>,
+            ) -> Result<CompletionResponse, LlmError> {
+                Err(LlmError::ContextOverflow)
+            }
+            async fn stream(
+                &self,
+                _request: &CompletionRequest,
+                _tools: Option<&ToolsPayload>,
+            ) -> Result<StreamResult, LlmError> {
+                Err(LlmError::ContextOverflow)
+            }
+            fn provider_name(&self) -> &str {
+                "overflow"
+            }
+        }
+
+        let mut fallbacks = HashMap::new();
+        fallbacks.insert("gpt-4".to_string(), vec!["gpt-3.5".to_string()]);
+        let reliable = ReliableDriver::new(vec![
+            ("overflow".to_string(), Arc::new(OverflowDriver) as Arc<dyn LlmDriver>)
+        ])
+        .with_model_fallbacks(fallbacks)
+        .with_max_retries(1)
+        .with_base_backoff_ms(1);
+
+        let request = CompletionRequest {
+            model: "gpt-4".to_string(),
+            messages: vec![],
+            max_tokens: Some(1),
+            temperature: Some(0.0),
+            stream: false,
+        };
+
+        let err = reliable.complete(&request, None).await.expect_err("must fail");
+        if let LlmError::AllFailed { attempts } = err {
+            assert_eq!(attempts.len(), 1);
+            assert!(attempts[0].contains("overflow/gpt-4"));
+        } else {
+            panic!("expected AllFailed");
+        }
+    }
 }

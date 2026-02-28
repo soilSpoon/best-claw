@@ -220,4 +220,56 @@ mod tests {
         assert!(sanitized.contains("[REDACTED]"));
         assert!(!sanitized.contains("sk-abc123xyz"));
     }
+
+    #[test]
+    fn test_from_api_response_quota_and_api_and_helpers() {
+        let quota = LlmError::from_api_response(429, "quota exceeded for this account");
+        assert!(quota.is_quota_exceeded());
+        assert!(quota.is_non_retryable());
+
+        let api = LlmError::from_api_response(500, "server blew up");
+        match api {
+            LlmError::Api { status, message } => {
+                assert_eq!(status, 500);
+                assert_eq!(message, "server blew up");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+
+        assert!(!LlmError::RateLimited { retry_after_ms: 1 }.is_non_retryable());
+        assert!(!LlmError::Http("x".to_string()).is_rate_limited());
+        assert!(!LlmError::Http("x".to_string()).is_quota_exceeded());
+        assert_eq!(LlmError::Http("x".to_string()).retry_after_ms(), None);
+    }
+
+    #[test]
+    fn test_parse_retry_after_and_sanitize_truncation() {
+        assert_eq!(parse_retry_after("retry_after: 1.5"), Some(1500));
+        assert_eq!(parse_retry_after("Retry-After 2"), Some(2000));
+        assert_eq!(parse_retry_after("none"), None);
+
+        let long = format!("{}{}", "a".repeat(250), " token=secret");
+        let sanitized = sanitize_error(&long);
+        assert!(sanitized.len() <= 203);
+        assert!(!sanitized.contains("secret"));
+    }
+
+    #[test]
+    fn test_display_variants() {
+        assert!(format!("{}", LlmError::Network("down".to_string())).contains("Network error"));
+        assert!(format!("{}", LlmError::Parse("bad".to_string())).contains("Parse error"));
+        assert!(
+            format!("{}", LlmError::StreamInterrupted("boom".to_string()))
+                .contains("Stream interrupted")
+        );
+        let rendered = format!(
+            "{}",
+            LlmError::AllFailed {
+                attempts: vec!["a".to_string(), "b".to_string()],
+            }
+        );
+        assert!(rendered.contains("All providers/models failed:"));
+        assert!(rendered.contains("- a"));
+        assert!(rendered.contains("- b"));
+    }
 }

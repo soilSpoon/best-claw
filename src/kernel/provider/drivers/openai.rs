@@ -673,6 +673,12 @@ impl<S> OpenAiEventStream<S> {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
     use futures::stream;
 
     use super::*;
@@ -685,6 +691,75 @@ mod tests {
             temperature: Some(0.25),
             stream: false,
         }
+    }
+
+    fn start_single_response_test_server(
+        status: &str,
+        body: &str,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        let status_line = status.to_string();
+        let body_text = body.to_string();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test server request");
+            let mut buffer = [0u8; 8192];
+            let _ = stream.read(&mut buffer);
+            let response = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_text}",
+                body_text.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write test server response");
+            stream.flush().expect("flush test server response");
+        });
+
+        (format!("http://{addr}/v1"), handle)
+    }
+
+    #[test]
+    fn test_provider_name() {
+        let driver = OpenAiDriver::new("key", "https://api.openai.com/v1");
+        assert_eq!(driver.provider_name(), "openai-compatible");
+    }
+
+    #[tokio::test]
+    async fn test_complete_success_via_local_server() {
+        let body = r#"{"id":"c1","model":"gpt-4o-mini","choices":[{"message":{"content":"hello","tool_calls":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
+        let (base_url, handle) = start_single_response_test_server("200 OK", body);
+        let driver = OpenAiDriver::new("test-key", base_url);
+        let request = test_request(vec![Message::user("hi")]);
+
+        let result = driver.complete(&request, None).await.expect("completion success");
+        handle.join().expect("join test server");
+
+        assert_eq!(result.id, "c1");
+        assert_eq!(result.model, "gpt-4o-mini");
+        assert_eq!(result.content, "hello");
+        assert_eq!(result.stop_reason, StopReason::Stop);
+        assert_eq!(result.usage.prompt_tokens, 3);
+        assert_eq!(result.usage.completion_tokens, 2);
+    }
+
+    #[tokio::test]
+    async fn test_complete_non_200_maps_to_api_error() {
+        let (base_url, handle) =
+            start_single_response_test_server("400 Bad Request", r#"{"error":"bad"}"#);
+        let driver = OpenAiDriver::new("test-key", base_url);
+        let request = test_request(vec![Message::user("hi")]);
+
+        let err = driver
+            .complete(&request, None)
+            .await
+            .expect_err("completion should fail");
+        handle.join().expect("join test server");
+
+        assert!(matches!(
+            err,
+            LlmError::Api { status: 400, message } if message.contains("bad")
+        ));
     }
 
     #[test]

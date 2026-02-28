@@ -254,4 +254,54 @@ mod tests {
         let empty = ToolsPayload::default();
         assert!(empty.is_empty());
     }
+
+    #[test]
+    fn test_tools_payload_with_choice_and_as_openai() {
+        let payload = ToolsPayload::new(vec![sample_tool()]).with_choice(ToolChoice::Required);
+        let openai = payload.as_openai();
+        assert_eq!(openai.len(), 1);
+        assert_eq!(openai[0]["function"]["name"], "search");
+    }
+
+    #[test]
+    fn test_tools_format_gemini_and_accessors() {
+        let tools = vec![sample_tool()];
+        let gemini = ToolsFormat::to_gemini(&tools);
+        match gemini {
+            ToolsFormat::Gemini {
+                function_declarations,
+            } => {
+                assert_eq!(function_declarations.len(), 1);
+                assert_eq!(function_declarations[0]["name"], "search");
+            }
+            _ => panic!("Expected Gemini payload"),
+        }
+
+        let openai = ToolsFormat::to_openai(&tools);
+        assert!(openai.as_openai().is_some());
+        assert!(openai.as_prompt().is_none());
+
+        let prompt = ToolsFormat::to_prompt_guided(&tools);
+        assert!(prompt.as_openai().is_none());
+        assert!(prompt.as_prompt().is_some());
+    }
+
+    #[test]
+    fn test_tool_choice_variants_constructible() {
+        let auto = ToolChoice::Auto;
+        let none = ToolChoice::None;
+        let required = ToolChoice::Required;
+        let function = ToolChoice::Function {
+            name: "search".to_string(),
+        };
+
+        assert!(matches!(auto, ToolChoice::Auto));
+        assert!(matches!(none, ToolChoice::None));
+        assert!(matches!(required, ToolChoice::Required));
+        if let ToolChoice::Function { name } = function {
+            assert_eq!(name, "search");
+        } else {
+            panic!("Expected function variant");
+        }
+    }
 }

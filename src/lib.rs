@@ -1,5 +1,7 @@
 pub mod app;
+pub mod core;
 mod domain;
+pub mod extensions;
 pub mod kernel;
 pub mod tui;
 
@@ -10,9 +12,31 @@ pub mod test_support {
     static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
     pub fn env_lock() -> MutexGuard<'static, ()> {
-        ENV_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("lock env mutation")
+        match ENV_LOCK.get_or_init(|| Mutex::new(())).lock() {
+            Ok(value) => value,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{self, AssertUnwindSafe};
+
+    #[test]
+    fn env_lock_recovers_after_poison() {
+        {
+            let guard = super::test_support::env_lock();
+            drop(guard);
+        }
+
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = super::test_support::env_lock();
+            panic!("poison env lock");
+        }));
+        assert!(result.is_err());
+
+        let guard = super::test_support::env_lock();
+        drop(guard);
     }
 }

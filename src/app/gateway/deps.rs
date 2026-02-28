@@ -1,0 +1,73 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use crate::{
+    app::{
+        config_files::{
+            ConfigFile, SecretsFile, default_config_path, default_secrets_path, profile_dir_path,
+            read_toml_file,
+        },
+        memory::SqliteMemoryStore,
+        oauth::resolve_oauth_access_token,
+        pairing_store::{FilePairingStore, load_pairing_file},
+        run_pairing_approve,
+        skills::{SkillDescriptor, load_profile_skills},
+    },
+    core::pairing::PairingFile,
+    kernel::PairingStorePort,
+};
+
+pub(super) type GatewayConfigFile = ConfigFile;
+pub(super) type GatewaySecretsFile = SecretsFile;
+pub(super) type GatewaySkillDescriptor = SkillDescriptor;
+
+pub(super) fn default_gateway_config_path() -> Result<PathBuf, String> {
+    default_config_path()
+}
+
+pub(super) fn default_gateway_secrets_path() -> Result<PathBuf, String> {
+    default_secrets_path()
+}
+
+pub(super) fn gateway_profile_dir_path() -> Result<PathBuf, String> {
+    profile_dir_path()
+}
+
+pub(super) fn read_gateway_startup_files(
+    config_path: &Path,
+    secrets_path: &Path,
+) -> Result<(GatewayConfigFile, GatewaySecretsFile), String> {
+    let config: GatewayConfigFile = read_toml_file(config_path)?;
+    let secrets: GatewaySecretsFile = read_toml_file(secrets_path)?;
+    Ok((config, secrets))
+}
+
+pub(super) fn resolve_gateway_oauth_access_token(
+    config: &GatewayConfigFile,
+    secrets: &GatewaySecretsFile,
+) -> Result<Option<String>, String> {
+    resolve_oauth_access_token(config, secrets)
+}
+
+pub(super) fn load_gateway_pairing_file(path: &Path) -> Result<PairingFile, String> {
+    load_pairing_file(path)
+}
+
+pub(super) fn run_gateway_pairing_approve(code: &str) -> String {
+    let (_, message) = run_pairing_approve(code);
+    message
+}
+
+pub(super) fn load_gateway_skills(profile_dir: &Path) -> Result<Vec<GatewaySkillDescriptor>, String> {
+    load_profile_skills(profile_dir)
+}
+
+pub(super) fn open_gateway_memory_store() -> Result<SqliteMemoryStore, String> {
+    SqliteMemoryStore::open_default()
+}
+
+pub(super) fn create_gateway_pairing_store(path: PathBuf) -> Arc<dyn PairingStorePort> {
+    Arc::new(FilePairingStore::new(path))
+}

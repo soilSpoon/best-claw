@@ -73,6 +73,39 @@ impl DriverConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::provider::types::{CompletionRequest, CompletionResponse, StopReason, TokenUsage};
+
+    struct DummyDriver;
+
+    #[async_trait]
+    impl LlmDriver for DummyDriver {
+        async fn complete(
+            &self,
+            request: &CompletionRequest,
+            _tools: Option<&ToolsPayload>,
+        ) -> Result<CompletionResponse, LlmError> {
+            Ok(CompletionResponse {
+                id: "id".to_string(),
+                model: request.model.clone(),
+                content: "ok".to_string(),
+                tool_calls: vec![],
+                stop_reason: StopReason::Stop,
+                usage: TokenUsage::default(),
+            })
+        }
+
+        async fn stream(
+            &self,
+            _request: &CompletionRequest,
+            _tools: Option<&ToolsPayload>,
+        ) -> Result<StreamResult, LlmError> {
+            Err(LlmError::Http("not-implemented".to_string()))
+        }
+
+        fn provider_name(&self) -> &str {
+            "dummy"
+        }
+    }
 
     #[test]
     fn test_driver_config() {
@@ -83,5 +116,18 @@ mod tests {
         assert_eq!(config.provider, "openai");
         assert_eq!(config.api_key, Some("sk-test".to_string()));
         assert_eq!(config.base_url, Some("https://api.example.com".to_string()));
+
+        let minimal = DriverConfig::new("ollama");
+        assert_eq!(minimal.provider, "ollama");
+        assert!(minimal.api_key.is_none());
+        assert!(minimal.base_url.is_none());
+    }
+
+    #[test]
+    fn test_trait_default_capabilities_and_provider_name() {
+        let driver = DummyDriver;
+        assert!(driver.supports_tools());
+        assert!(!driver.supports_vision());
+        assert_eq!(driver.provider_name(), "dummy");
     }
 }

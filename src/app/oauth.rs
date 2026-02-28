@@ -1,11 +1,14 @@
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, Read, Write},
     net::TcpListener,
     path::PathBuf,
-    process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+#[cfg(not(test))]
+use std::process::Command;
+#[cfg(test)]
+use std::sync::{Mutex, OnceLock};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::{
@@ -202,6 +205,64 @@ fn write_http_response(stream: &mut std::net::TcpStream, status: &str, body: &st
     let _ = stream.flush();
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct CallbackHttpOutcome {
+    status: &'static str,
+    body: &'static str,
+    code: Option<String>,
+}
+
+fn handle_callback_http_request(request: &str, expected_state: &str) -> CallbackHttpOutcome {
+    let Some(path) = read_request_path(request) else {
+        return CallbackHttpOutcome {
+            status: "405 Method Not Allowed",
+            body: "invalid request",
+            code: None,
+        };
+    };
+
+    let url = reqwest::Url::parse(&format!("http://localhost{path}"));
+    let Ok(parsed) = url else {
+        return CallbackHttpOutcome {
+            status: "400 Bad Request",
+            body: "invalid callback path",
+            code: None,
+        };
+    };
+
+    let parsed_state = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .map(|(_, value)| value.to_string())
+        .unwrap_or_default();
+    if parsed_state != expected_state {
+        return CallbackHttpOutcome {
+            status: "400 Bad Request",
+            body: "state mismatch",
+            code: None,
+        };
+    }
+
+    let code = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "code")
+        .map(|(_, value)| value.to_string())
+        .unwrap_or_default();
+    if code.is_empty() {
+        return CallbackHttpOutcome {
+            status: "400 Bad Request",
+            body: "missing code",
+            code: None,
+        };
+    }
+
+    CallbackHttpOutcome {
+        status: "200 OK",
+        body: "<html><body><h2>OAuth complete</h2><p>You can return to terminal.</p></body></html>",
+        code: Some(code),
+    }
+}
+
 fn wait_for_browser_callback(state: &str, timeout: Duration) -> Result<Option<String>, String> {
     let listener = TcpListener::bind("127.0.0.1:1455")
         .map_err(|err| format!("failed to listen on 127.0.0.1:1455: {err}"))?;
@@ -220,43 +281,11 @@ fn wait_for_browser_callback(state: &str, timeout: Duration) -> Result<Option<St
                 let mut buffer = [0u8; 8192];
                 let size = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..size]);
-                let Some(path) = read_request_path(&request) else {
-                    write_http_response(&mut stream, "405 Method Not Allowed", "invalid request");
-                    continue;
-                };
-
-                let url = reqwest::Url::parse(&format!("http://localhost{path}"));
-                let Ok(parsed) = url else {
-                    write_http_response(&mut stream, "400 Bad Request", "invalid callback path");
-                    continue;
-                };
-
-                let parsed_state = parsed
-                    .query_pairs()
-                    .find(|(key, _)| key == "state")
-                    .map(|(_, value)| value.to_string())
-                    .unwrap_or_default();
-                if parsed_state != state {
-                    write_http_response(&mut stream, "400 Bad Request", "state mismatch");
-                    continue;
+                let outcome = handle_callback_http_request(&request, state);
+                write_http_response(&mut stream, outcome.status, outcome.body);
+                if let Some(code) = outcome.code {
+                    return Ok(Some(code));
                 }
-
-                let code = parsed
-                    .query_pairs()
-                    .find(|(key, _)| key == "code")
-                    .map(|(_, value)| value.to_string())
-                    .unwrap_or_default();
-                if code.is_empty() {
-                    write_http_response(&mut stream, "400 Bad Request", "missing code");
-                    continue;
-                }
-
-                write_http_response(
-                    &mut stream,
-                    "200 OK",
-                    "<html><body><h2>OAuth complete</h2><p>You can return to terminal.</p></body></html>",
-                );
-                return Ok(Some(code));
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(100));
@@ -266,16 +295,25 @@ fn wait_for_browser_callback(state: &str, timeout: Duration) -> Result<Option<St
     }
 }
 
-pub(super) fn prompt_manual_code() -> Result<String, String> {
-    print!("Paste callback URL or code: ");
-    std::io::stdout()
+fn prompt_manual_code_from_io<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) -> Result<String, String> {
+    write!(writer, "Paste callback URL or code: ")
+        .map_err(|err| format!("failed to write prompt: {err}"))?;
+    writer
         .flush()
         .map_err(|err| format!("failed to flush prompt: {err}"))?;
     let mut line = String::new();
-    std::io::stdin()
+    reader
         .read_line(&mut line)
         .map_err(|err| format!("failed to read callback input: {err}"))?;
     Ok(line.trim().to_string())
+}
+
+pub(super) fn prompt_manual_code() -> Result<String, String> {
+    let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
+    let stdout = std::io::stdout();
+    let mut writer = stdout.lock();
+    prompt_manual_code_from_io(&mut reader, &mut writer)
 }
 
 async fn exchange_token_with_client(
@@ -338,7 +376,7 @@ fn build_authorize_url(verifier: &str, state: &str) -> Result<String, String> {
     Ok(auth_url.to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn try_open_browser(url: &str) -> Result<(), String> {
     let status = Command::new("open")
         .arg(url)
@@ -352,7 +390,7 @@ fn try_open_browser(url: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(not(test), target_os = "windows"))]
 fn try_open_browser(url: &str) -> Result<(), String> {
     let status = Command::new("rundll32")
         .arg("url.dll,FileProtocolHandler")
@@ -367,7 +405,7 @@ fn try_open_browser(url: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(not(test), unix, not(target_os = "macos")))]
 fn try_open_browser(url: &str) -> Result<(), String> {
     let status = Command::new("xdg-open")
         .arg(url)
@@ -381,9 +419,35 @@ fn try_open_browser(url: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(target_os = "windows", unix)))]
+#[cfg(all(not(test), not(any(target_os = "windows", unix))))]
 fn try_open_browser(_url: &str) -> Result<(), String> {
     Err("automatic browser opening is not supported on this platform".to_string())
+}
+
+fn browser_launch_message(result: Result<(), String>) -> Option<String> {
+    match result {
+        Ok(()) => None,
+        Err(err) => Some(format!(
+            "Failed to open browser automatically: {err}. Open the URL above manually."
+        )),
+    }
+}
+
+fn maybe_open_browser<F>(log: &mut F, auth_url: &str)
+where
+    F: FnMut(String),
+{
+    #[cfg(not(test))]
+    {
+        if let Some(message) = browser_launch_message(try_open_browser(auth_url)) {
+            log(message);
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = log;
+        let _ = auth_url;
+    }
 }
 
 pub(super) async fn run_oauth_login<F>(mut log: F, allow_manual_input: bool) -> (i32, String)
@@ -425,11 +489,7 @@ where
 
     log("Open this URL in your browser:".to_string());
     log(auth_url.clone());
-    if let Err(err) = try_open_browser(&auth_url) {
-        log(format!(
-            "Failed to open browser automatically: {err}. Open the URL above manually."
-        ));
-    }
+    maybe_open_browser(&mut log, &auth_url);
     log("Waiting for callback on http://localhost:1455/auth/callback ...".to_string());
 
     let mut code = match wait_for_browser_callback(&state, Duration::from_secs(300)) {
@@ -556,7 +616,24 @@ pub(super) async fn run_auth_login() -> (i32, String) {
     run_oauth_login(|line| println!("{line}"), true).await
 }
 
-pub(super) async fn run_auth_login_for_tui() -> (i32, Vec<String>) {
+#[cfg(test)]
+static TEST_AUTH_LOGIN_RESULT: OnceLock<Mutex<Option<(i32, Vec<String>)>>> = OnceLock::new();
+
+#[cfg(test)]
+pub(super) fn set_test_auth_login_result_for_tui(result: Option<(i32, Vec<String>)>) {
+    let lock = TEST_AUTH_LOGIN_RESULT.get_or_init(|| Mutex::new(None));
+    *lock.lock().expect("test auth login lock") = result;
+}
+
+pub(crate) async fn run_auth_login_for_tui() -> (i32, Vec<String>) {
+    #[cfg(test)]
+    {
+        let lock = TEST_AUTH_LOGIN_RESULT.get_or_init(|| Mutex::new(None));
+        if let Some(result) = lock.lock().expect("test auth login lock").clone() {
+            return result;
+        }
+    }
+
     let mut logs = Vec::new();
     let result = run_oauth_login(|line| logs.push(line), false).await;
     let mut out = logs;
@@ -569,7 +646,7 @@ mod tests {
     use super::*;
     use std::{
         env, fs,
-        net::{TcpListener, TcpStream},
+        net::TcpListener,
         path::{Path, PathBuf},
         process, thread,
     };
@@ -586,12 +663,8 @@ mod tests {
         dir
     }
 
-    fn lock_home_and_port_sensitive_tests() -> std::sync::MutexGuard<'static, ()> {
-        crate::test_support::env_lock()
-    }
-
     fn with_temp_home<T>(prefix: &str, f: impl FnOnce(&Path) -> T) -> T {
-        let _guard = lock_home_and_port_sensitive_tests();
+        let _guard = crate::test_support::env_lock();
         let home = unique_temp_dir(prefix);
         let previous = env::var_os("HOME");
         unsafe {
@@ -629,24 +702,6 @@ mod tests {
             "[telegram]\nbot_token = \"dummy\"\n\n[token_store]\nkey_base64 = \"{key_base64}\"\n"
         );
         fs::write(best_claw_dir.join("secrets.toml"), secrets).expect("write secrets.toml");
-    }
-
-    fn send_localhost_raw_request(request: &str) -> String {
-        let mut stream = TcpStream::connect("127.0.0.1:1455").expect("connect localhost:1455");
-        stream
-            .write_all(request.as_bytes())
-            .expect("write callback request");
-        stream.flush().expect("flush callback request");
-        let mut response = String::new();
-        let _ = stream.read_to_string(&mut response);
-        response
-    }
-
-    fn send_localhost_callback_get(path_and_query: &str) -> String {
-        let request = format!(
-            "GET {path_and_query} HTTP/1.1\r\nHost: localhost:1455\r\nConnection: close\r\n\r\n"
-        );
-        send_localhost_raw_request(&request)
     }
 
     fn start_single_response_test_server(
@@ -734,6 +789,33 @@ mod tests {
     }
 
     #[test]
+    fn generate_verifier_is_urlsafe_and_random() {
+        let one = generate_verifier();
+        let two = generate_verifier();
+
+        assert!(one.len() >= 32);
+        assert!(two.len() >= 32);
+        assert_ne!(one, two);
+        assert!(
+            one.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
+        assert!(
+            two.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
+        assert!(!one.contains('='));
+        assert!(!two.contains('='));
+    }
+
+    #[test]
+    fn generate_state_is_lower_hex_32_chars() {
+        let state = generate_state();
+        assert_eq!(state.len(), 32);
+        assert!(state.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    #[test]
     fn encrypt_decrypt_roundtrip() {
         let key = URL_SAFE_NO_PAD.encode([2u8; 32]);
         let input = sample_token(Some(now_epoch_secs().saturating_add(3600)), "access");
@@ -795,6 +877,142 @@ mod tests {
             parse_authorization_input(fallback),
             (fallback.to_string(), None)
         );
+    }
+
+    #[test]
+    fn parse_authorization_input_trims_and_decodes_values() {
+        assert_eq!(
+            parse_authorization_input(
+                "  http://localhost:1455/auth/callback?code=a%2Bb%2Fc&state=s%20x  "
+            ),
+            ("a+b/c".to_string(), Some("s x".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_authorization_input_empty_inline_code_falls_back_to_raw() {
+        assert_eq!(
+            parse_authorization_input("?code=&state=s-empty"),
+            ("?code=&state=s-empty".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn parse_authorization_input_inline_code_preserves_invalid_percent_sequence() {
+        assert_eq!(
+            parse_authorization_input("code=%ZZ"),
+            ("%ZZ".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn parse_authorization_input_inline_code_decodes_plus_and_state() {
+        assert_eq!(
+            parse_authorization_input("?code=a+b&state=s+y"),
+            ("a b".to_string(), Some("s y".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_authorization_input_inline_code_with_non_url_text_falls_back_to_raw() {
+        let raw = "prefix code=abc";
+        assert_eq!(parse_authorization_input(raw), (raw.to_string(), None));
+    }
+
+    #[test]
+    fn browser_launch_message_maps_success_and_error() {
+        assert_eq!(browser_launch_message(Ok(())), None);
+        assert_eq!(
+            browser_launch_message(Err("open failed".to_string())),
+            Some(
+                "Failed to open browser automatically: open failed. Open the URL above manually."
+                    .to_string()
+            )
+        );
+    }
+
+    struct FailingWrite {
+        fail_on_write: bool,
+        fail_on_flush: bool,
+    }
+
+    impl Write for FailingWrite {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_on_write {
+                return Err(std::io::Error::other("write fail"));
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_on_flush {
+                return Err(std::io::Error::other("flush fail"));
+            }
+            Ok(())
+        }
+    }
+
+    struct FailingRead;
+
+    impl Read for FailingRead {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("read fail"))
+        }
+    }
+
+    impl BufRead for FailingRead {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Err(std::io::Error::other("read fail"))
+        }
+
+        fn consume(&mut self, _amt: usize) {}
+    }
+
+    #[test]
+    fn prompt_manual_code_from_io_success_trims_input() {
+        let mut reader = std::io::Cursor::new("  code-123  \n");
+        let mut writer = Vec::new();
+
+        let value = prompt_manual_code_from_io(&mut reader, &mut writer).expect("prompt should succeed");
+
+        assert_eq!(value, "code-123");
+        assert_eq!(
+            String::from_utf8(writer).expect("writer utf8"),
+            "Paste callback URL or code: "
+        );
+    }
+
+    #[test]
+    fn prompt_manual_code_from_io_write_error() {
+        let mut reader = std::io::Cursor::new("code\n");
+        let mut writer = FailingWrite {
+            fail_on_write: true,
+            fail_on_flush: false,
+        };
+
+        let err = prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("write should fail");
+        assert_eq!(err, "failed to write prompt: write fail");
+    }
+
+    #[test]
+    fn prompt_manual_code_from_io_flush_error() {
+        let mut reader = std::io::Cursor::new("code\n");
+        let mut writer = FailingWrite {
+            fail_on_write: false,
+            fail_on_flush: true,
+        };
+
+        let err = prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("flush should fail");
+        assert_eq!(err, "failed to flush prompt: flush fail");
+    }
+
+    #[test]
+    fn prompt_manual_code_from_io_read_error() {
+        let mut reader = FailingRead;
+        let mut writer = Vec::new();
+
+        let err = prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("read should fail");
+        assert_eq!(err, "failed to read callback input: read fail");
     }
 
     #[test]
@@ -921,111 +1139,184 @@ mod tests {
     }
 
     #[test]
-    fn wait_for_browser_callback_timeout_returns_none() {
-        let _guard = lock_home_and_port_sensitive_tests();
-        let result = wait_for_browser_callback("state-timeout", Duration::from_millis(1))
-            .expect("wait callback should not error");
-        assert_eq!(result, None);
-    }
-
-    #[test]
-    fn wait_for_browser_callback_success_returns_code() {
-        let _guard = lock_home_and_port_sensitive_tests();
-        let expected_state = "state-ok".to_string();
-        let expected_code = "code-ok".to_string();
-
-        let state_for_client = expected_state.clone();
-        let code_for_client = expected_code.clone();
-        let client = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(40));
-            send_localhost_callback_get(&format!(
-                "/auth/callback?state={state_for_client}&code={code_for_client}"
-            ))
-        });
-
-        let result = wait_for_browser_callback(&expected_state, Duration::from_secs(2))
-            .expect("wait callback should not error");
-        assert_eq!(result, Some(expected_code));
-
-        let response = client.join().expect("join callback client");
-        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
-    }
-
-    #[test]
-    fn wait_for_browser_callback_mismatched_state_then_timeout() {
-        let _guard = lock_home_and_port_sensitive_tests();
-        let expected_state = "state-expected".to_string();
-
-        let client = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(40));
-            send_localhost_callback_get("/auth/callback?state=state-wrong&code=code-ignored")
-        });
-
-        let result = wait_for_browser_callback(&expected_state, Duration::from_millis(250))
-            .expect("wait callback should not error");
-        assert_eq!(result, None);
-
-        let response = client.join().expect("join callback client");
-        assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
-        assert!(response.contains("state mismatch"));
-    }
-
-    #[test]
-    fn wait_for_browser_callback_invalid_method_returns_405_body() {
-        let _guard = lock_home_and_port_sensitive_tests();
-        let client = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(40));
-            send_localhost_raw_request(
-                "POST /auth/callback?state=state-method&code=ignored HTTP/1.1\r\nHost: localhost:1455\r\nConnection: close\r\n\r\n",
-            )
-        });
-
-        let result = wait_for_browser_callback("state-method", Duration::from_millis(250))
-            .expect("wait callback should not error");
-        assert_eq!(result, None);
-
-        let response = client.join().expect("join callback client");
-        assert!(response.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
-        assert!(response.contains("invalid request"));
-    }
-
-    #[test]
-    fn wait_for_browser_callback_missing_code_returns_400_body() {
-        let _guard = lock_home_and_port_sensitive_tests();
-        let client = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(40));
-            send_localhost_callback_get("/auth/callback?state=state-missing-code")
-        });
-
-        let result = wait_for_browser_callback("state-missing-code", Duration::from_millis(250))
-            .expect("wait callback should not error");
-        assert_eq!(result, None);
-
-        let response = client.join().expect("join callback client");
-        assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
-        assert!(response.contains("missing code"));
-    }
-
-    #[test]
-    fn wait_for_browser_callback_invalid_callback_path_returns_400_body() {
-        let _guard = lock_home_and_port_sensitive_tests();
-        let client = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(40));
-            send_localhost_raw_request(
-                "GET % HTTP/1.1\r\nHost: localhost:1455\r\nConnection: close\r\n\r\n",
-            )
-        });
-
-        let result = wait_for_browser_callback("state-invalid-path", Duration::from_millis(250))
-            .expect("wait callback should not error");
-        assert_eq!(result, None);
-
-        let response = client.join().expect("join callback client");
-        assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
-        assert!(
-            response.contains("invalid callback path"),
-            "unexpected response: {response}"
+    fn handle_callback_http_request_success_returns_code() {
+        let outcome = handle_callback_http_request(
+            "GET /auth/callback?state=state-ok&code=code-ok HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "state-ok",
         );
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "200 OK",
+                body: "<html><body><h2>OAuth complete</h2><p>You can return to terminal.</p></body></html>",
+                code: Some("code-ok".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn handle_callback_http_request_state_mismatch_returns_400() {
+        let outcome = handle_callback_http_request(
+            "GET /auth/callback?state=state-wrong&code=code-ignored HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "state-expected",
+        );
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "400 Bad Request",
+                body: "state mismatch",
+                code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn handle_callback_http_request_missing_state_returns_400() {
+        let outcome = handle_callback_http_request(
+            "GET /auth/callback?code=code-no-state HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "expected-state",
+        );
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "400 Bad Request",
+                body: "state mismatch",
+                code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn handle_callback_http_request_invalid_method_returns_405() {
+        let outcome = handle_callback_http_request(
+            "POST /auth/callback?state=state-method&code=ignored HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "state-method",
+        );
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "405 Method Not Allowed",
+                body: "invalid request",
+                code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn handle_callback_http_request_missing_code_returns_400() {
+        let outcome = handle_callback_http_request(
+            "GET /auth/callback?state=state-missing-code HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "state-missing-code",
+        );
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "400 Bad Request",
+                body: "missing code",
+                code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn handle_callback_http_request_empty_code_returns_400() {
+        let outcome = handle_callback_http_request(
+            "GET /auth/callback?state=state-empty-code&code= HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "state-empty-code",
+        );
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "400 Bad Request",
+                body: "missing code",
+                code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn handle_callback_http_request_duplicate_code_uses_first() {
+        let outcome = handle_callback_http_request(
+            "GET /auth/callback?state=state-dup&code=first&code=second HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "state-dup",
+        );
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "200 OK",
+                body: "<html><body><h2>OAuth complete</h2><p>You can return to terminal.</p></body></html>",
+                code: Some("first".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn handle_callback_http_request_invalid_callback_path_returns_400() {
+        let outcome = handle_callback_http_request("GET % HTTP/1.1\r\nHost: localhost\r\n\r\n", "state-x");
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "400 Bad Request",
+                body: "invalid callback path",
+                code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn handle_callback_http_request_missing_path_returns_405() {
+        let outcome = handle_callback_http_request("GET\r\nHost: localhost\r\n\r\n", "state-any");
+        assert_eq!(
+            outcome,
+            CallbackHttpOutcome {
+                status: "405 Method Not Allowed",
+                body: "invalid request",
+                code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn write_http_response_writes_full_http_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().expect("listener local addr");
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            write_http_response(&mut stream, "201 Created", "ok");
+        });
+
+        let mut client = std::net::TcpStream::connect(addr).expect("connect to listener");
+        let mut response = String::new();
+        client
+            .read_to_string(&mut response)
+            .expect("read server response");
+        handle.join().expect("join writer");
+
+        assert!(response.starts_with("HTTP/1.1 201 Created\r\n"));
+        assert!(response.contains("Content-Length: 2\r\n"));
+        assert!(response.ends_with("ok"));
+    }
+
+    #[test]
+    fn exchange_token_with_client_request_failure_returns_error() {
+        let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let client = reqwest::Client::new();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("reserve local port");
+        let addr = listener.local_addr().expect("reserved local addr");
+        drop(listener);
+        let url = format!("http://{addr}");
+
+        let err = runtime
+            .block_on(exchange_token_with_client(
+                &client,
+                &url,
+                "code-request-fail",
+                "verifier-request-fail",
+            ))
+            .expect_err("exchange token should fail request");
+
+        assert!(err.starts_with("oauth token exchange request failed:"));
     }
 
     #[test]

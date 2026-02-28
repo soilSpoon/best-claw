@@ -167,7 +167,6 @@ mod tests {
         ffi::OsString,
         fs,
         path::{Path, PathBuf},
-        sync::{Mutex, OnceLock},
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -178,8 +177,6 @@ mod tests {
         generate_token_store_key_base64, read_toml_file, seed_profile_files_if_missing, write_file,
     };
 
-    static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -189,10 +186,7 @@ mod tests {
     }
 
     fn with_temp_home<T>(name: &str, f: impl FnOnce(&Path) -> T) -> T {
-        let lock = ENV_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("lock HOME mutation");
+        let lock = crate::test_support::env_lock();
         let home = unique_temp_path(name);
         fs::create_dir_all(&home).expect("create temp home");
         let previous: Option<OsString> = std::env::var_os("HOME");

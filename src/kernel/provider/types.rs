@@ -258,4 +258,82 @@ mod tests {
         let tool = ContentBlock::tool_use("1", "search", serde_json::json!({}));
         assert_eq!(tool.as_text(), None);
     }
+
+    #[test]
+    fn test_message_and_response_helpers() {
+        let assistant = Message::assistant("reply");
+        assert_eq!(assistant.role, Role::Assistant);
+        assert_eq!(assistant.text(), "reply");
+
+        let tool_use = Message::assistant_tool_use("t1", "search", serde_json::json!({"q": "x"}));
+        assert_eq!(tool_use.role, Role::Assistant);
+        assert_eq!(tool_use.text(), "");
+
+        let tool_result = Message::tool_result("t1", "ok", false);
+        assert_eq!(tool_result.role, Role::Tool);
+        assert_eq!(tool_result.text(), "");
+
+        let mixed = Message::new(
+            Role::User,
+            vec![ContentBlock::text("a"), ContentBlock::text("b")],
+        );
+        assert_eq!(mixed.text(), "ab");
+
+        let response = CompletionResponse {
+            id: "id".to_string(),
+            model: "m".to_string(),
+            content: "done".to_string(),
+            tool_calls: vec![],
+            stop_reason: StopReason::Stop,
+            usage: TokenUsage::default(),
+        };
+        assert_eq!(response.text(), "done");
+        assert!(!response.has_tool_calls());
+
+        let response_with_tool = CompletionResponse {
+            tool_calls: vec![ToolCall {
+                id: "1".to_string(),
+                name: "search".to_string(),
+                arguments: serde_json::json!({"q": "x"}),
+            }],
+            ..response
+        };
+        assert!(response_with_tool.has_tool_calls());
+    }
+
+    #[test]
+    fn test_completion_request_with_model_and_stream_event_variants() {
+        let request = CompletionRequest {
+            model: "m1".to_string(),
+            messages: vec![Message::user("hi")],
+            max_tokens: Some(32),
+            temperature: Some(0.1),
+            stream: true,
+        };
+        let switched = request.with_model("m2");
+        assert_eq!(switched.model, "m2");
+        assert_eq!(request.model, "m1");
+
+        let _ = StreamEvent::Start {
+            id: "id".to_string(),
+            model: "m".to_string(),
+        };
+        let _ = StreamEvent::Delta {
+            content: "x".to_string(),
+        };
+        let _ = StreamEvent::ToolCallStart {
+            id: "1".to_string(),
+            name: "search".to_string(),
+        };
+        let _ = StreamEvent::ToolCallDelta {
+            arguments: "{}".to_string(),
+        };
+        let _ = StreamEvent::Done {
+            stop_reason: StopReason::Length,
+            usage: Some(TokenUsage {
+                prompt_tokens: 1,
+                completion_tokens: 2,
+            }),
+        };
+    }
 }

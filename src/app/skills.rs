@@ -1,13 +1,13 @@
 use std::{fs, path::Path};
 
 #[derive(Debug, Clone)]
-pub(super) struct SkillDescriptor {
+pub(crate) struct SkillDescriptor {
     pub name: String,
     pub version: String,
     pub source: String,
 }
 
-pub(super) fn load_profile_skills(profile_dir: &Path) -> Result<Vec<SkillDescriptor>, String> {
+pub(crate) fn load_profile_skills(profile_dir: &Path) -> Result<Vec<SkillDescriptor>, String> {
     let skills_dir = profile_dir.join("skills");
     if !skills_dir.exists() {
         return Ok(Vec::new());

@@ -192,4 +192,60 @@ mod tests {
             other => panic!("unexpected error: {other}"),
         }
     }
+
+    #[test]
+    fn create_driver_uses_explicit_config_over_defaults() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvVarGuard::set("OPENAI_API_KEY", Some("env-key"));
+
+        let config = DriverConfig::new("openai")
+            .with_api_key("explicit-key")
+            .with_base_url("https://example.com/v1");
+        let driver = create_driver(&config).expect("driver should be created");
+        assert_eq!(driver.provider_name(), "openai-compatible");
+    }
+
+    #[test]
+    fn create_driver_known_provider_empty_env_is_missing_key() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvVarGuard::set("GROQ_API_KEY", Some(""));
+
+        let err = match create_driver(&DriverConfig::new("groq")) {
+            Ok(_) => panic!("expected MissingApiKey"),
+            Err(err) => err,
+        };
+        match err {
+            LlmError::MissingApiKey(message) => {
+                assert!(message.contains("GROQ_API_KEY"));
+                assert!(message.contains("groq"));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn create_driver_supports_all_known_providers_with_env_keys() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _openai = EnvVarGuard::set("OPENAI_API_KEY", Some("k"));
+        let _groq = EnvVarGuard::set("GROQ_API_KEY", Some("k"));
+        let _deepseek = EnvVarGuard::set("DEEPSEEK_API_KEY", Some("k"));
+        let _together = EnvVarGuard::set("TOGETHER_API_KEY", Some("k"));
+        let _mistral = EnvVarGuard::set("MISTRAL_API_KEY", Some("k"));
+        let _fireworks = EnvVarGuard::set("FIREWORKS_API_KEY", Some("k"));
+        let _openrouter = EnvVarGuard::set("OPENROUTER_API_KEY", Some("k"));
+
+        for provider in [
+            "openai",
+            "groq",
+            "deepseek",
+            "together",
+            "mistral",
+            "fireworks",
+            "openrouter",
+            "ollama",
+        ] {
+            let driver = create_driver(&DriverConfig::new(provider));
+            assert!(driver.is_ok(), "provider should be supported: {provider}");
+        }
+    }
 }
