@@ -18,6 +18,7 @@ fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
             (KeyCode::Char('q'), KeyModifiers::NONE) => Action::Quit,
             (KeyCode::Char(':'), KeyModifiers::NONE) => Action::EnterCommandMode,
             (KeyCode::Tab, KeyModifiers::NONE) => Action::RotateFocus,
+            (KeyCode::Char('r'), KeyModifiers::NONE) => Action::RefreshResources,
             _ => Action::Noop,
         },
         InputMode::Command => match key.code {
@@ -88,6 +89,16 @@ mod tests {
     }
 
     #[test]
+    fn normal_mode_r_maps_to_refresh_resources() {
+        let state = AppState::default();
+        let action = map_event(
+            &state,
+            Event::Key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
+        );
+        assert_eq!(action, Some(Action::RefreshResources));
+    }
+
+    #[test]
     fn normal_mode_q_with_modifier_is_noop() {
         let state = AppState::default();
         let action = map_event(
@@ -99,8 +110,10 @@ mod tests {
 
     #[test]
     fn command_mode_q_becomes_input_char() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
+        let state = AppState {
+            input_mode: InputMode::Command,
+            ..AppState::default()
+        };
         let action = map_event(
             &state,
             Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
@@ -110,8 +123,10 @@ mod tests {
 
     #[test]
     fn command_mode_enter_submits_command() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
+        let state = AppState {
+            input_mode: InputMode::Command,
+            ..AppState::default()
+        };
         let action = map_event(
             &state,
             Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
@@ -121,8 +136,10 @@ mod tests {
 
     #[test]
     fn command_mode_esc_cancels() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
+        let state = AppState {
+            input_mode: InputMode::Command,
+            ..AppState::default()
+        };
         let action = map_event(
             &state,
             Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
@@ -132,8 +149,10 @@ mod tests {
 
     #[test]
     fn command_mode_backspace_deletes_char() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
+        let state = AppState {
+            input_mode: InputMode::Command,
+            ..AppState::default()
+        };
         let action = map_event(
             &state,
             Event::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
@@ -143,8 +162,10 @@ mod tests {
 
     #[test]
     fn command_mode_other_key_is_noop() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
+        let state = AppState {
+            input_mode: InputMode::Command,
+            ..AppState::default()
+        };
         let action = map_event(
             &state,
             Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),

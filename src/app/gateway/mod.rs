@@ -1,7 +1,11 @@
+mod bootstrap;
 mod core;
 mod deps;
 mod formatting;
+mod harness;
 mod process_bridge;
+mod runtime;
+mod state;
 mod telegram_adapter;
 
 pub(super) async fn run_gateway() -> (i32, String) {

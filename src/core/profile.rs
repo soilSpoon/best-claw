@@ -9,7 +9,12 @@ pub(crate) fn compose_profile_system_prompt(
     )
 }
 
-pub(crate) fn compose_turn_input(sender_id: i64, chat_id: &str, dm_policy: &str, text: &str) -> String {
+pub(crate) fn compose_turn_input(
+    sender_id: i64,
+    chat_id: &str,
+    dm_policy: &str,
+    text: &str,
+) -> String {
     format!(
         "[turn_context]\nsender_id={sender_id}\nchat_id={chat_id}\ndm_policy={dm_policy}\n[/turn_context]\n\n[message]\n{text}"
     )

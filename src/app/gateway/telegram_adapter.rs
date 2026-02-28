@@ -31,11 +31,15 @@ fn maybe_spawn_typing_loop(
     }
 }
 
-async fn handle_telegram_message_core_with_sender<F, Fut, S, SendFut>(
-    bot: Bot,
+struct IncomingEnvelope {
     chat_id: ChatId,
     text: Option<String>,
     sender_text_id: String,
+}
+
+async fn handle_telegram_message_core_with_sender<F, Fut, S, SendFut>(
+    bot: Bot,
+    incoming: IncomingEnvelope,
     tx: mpsc::Sender<String>,
     enable_typing_loop: bool,
     handle_turn: F,
@@ -46,6 +50,12 @@ async fn handle_telegram_message_core_with_sender<F, Fut, S, SendFut>(
     S: FnMut(OutgoingTelegramMessage) -> SendFut,
     SendFut: std::future::Future<Output = Result<(), String>>,
 {
+    let IncomingEnvelope {
+        chat_id,
+        text,
+        sender_text_id,
+    } = incoming;
+
     let Some(text) = text else {
         let _ = tx.send("ignored non-text message".to_string());
         return;
@@ -98,9 +108,11 @@ async fn handle_telegram_message_core<F, Fut>(
     let send_bot = bot.clone();
     handle_telegram_message_core_with_sender(
         bot,
-        chat_id,
-        text,
-        sender_text_id,
+        IncomingEnvelope {
+            chat_id,
+            text,
+            sender_text_id,
+        },
         tx,
         enable_typing_loop,
         handle_turn,
@@ -239,13 +251,13 @@ mod tests {
         handle_telegram_message_core, handle_telegram_message_core_with_sender, message_envelope,
         parse_sender_id,
     };
+    use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
     use crate::kernel::{
         AccessDecision, CompletionRequest, CompletionResponse, GatewayRuntimeContext, LlmDriver,
         LlmError, ModelConfigPort, PairingControlPort, SecurityPolicyPort, SystemPromptPort,
         ToolRegistryPort, ToolsPayload,
         conversation::{ConversationKernel, ConversationTurnResult},
     };
-    use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
 
     struct StubPrompt;
 
@@ -283,6 +295,10 @@ mod tests {
             _text: &str,
         ) -> ToolsPayload {
             ToolsPayload::default()
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
         }
     }
 
@@ -448,9 +464,11 @@ mod tests {
 
         handle_telegram_message_core_with_sender(
             bot,
-            ChatId(1),
-            Some("hello".to_string()),
-            "42".to_string(),
+            super::IncomingEnvelope {
+                chat_id: ChatId(1),
+                text: Some("hello".to_string()),
+                sender_text_id: "42".to_string(),
+            },
             tx,
             false,
             |_turn| async {
@@ -480,9 +498,11 @@ mod tests {
 
         handle_telegram_message_core_with_sender(
             bot,
-            ChatId(1),
-            Some("hello".to_string()),
-            "42".to_string(),
+            super::IncomingEnvelope {
+                chat_id: ChatId(1),
+                text: Some("hello".to_string()),
+                sender_text_id: "42".to_string(),
+            },
             tx,
             false,
             |_turn| async {
@@ -517,9 +537,11 @@ mod tests {
         let _ = rx.try_iter().count();
         handle_telegram_message_core_with_sender(
             teloxide::Bot::new("dummy-token"),
-            ChatId(1),
-            Some("hello".to_string()),
-            "42".to_string(),
+            super::IncomingEnvelope {
+                chat_id: ChatId(1),
+                text: Some("hello".to_string()),
+                sender_text_id: "42".to_string(),
+            },
             tx2,
             false,
             |_turn| async {
@@ -680,7 +702,10 @@ mod tests {
         handle_telegram_message(bot, msg, kernel, tx).await;
 
         let logs: Vec<String> = rx.try_iter().collect();
-        assert!(logs.iter().any(|line| line.contains("incoming from 5252: entrypoint")));
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("incoming from 5252: entrypoint"))
+        );
     }
 
     #[tokio::test]
@@ -691,9 +716,11 @@ mod tests {
 
         handle_telegram_message_core_with_sender(
             bot,
-            ChatId(1),
-            Some("hello".to_string()),
-            "42".to_string(),
+            super::IncomingEnvelope {
+                chat_id: ChatId(1),
+                text: Some("hello".to_string()),
+                sender_text_id: "42".to_string(),
+            },
             tx,
             false,
             |_turn| async {
@@ -752,9 +779,11 @@ mod tests {
 
         handle_telegram_message_core_with_sender(
             bot,
-            ChatId(1),
-            Some("hello".to_string()),
-            "42".to_string(),
+            super::IncomingEnvelope {
+                chat_id: ChatId(1),
+                text: Some("hello".to_string()),
+                sender_text_id: "42".to_string(),
+            },
             tx,
             false,
             |_turn| async {

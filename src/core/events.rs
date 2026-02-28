@@ -20,7 +20,10 @@ impl EventBus {
     }
 
     pub fn subscribe(&self, handler: EventHandler) {
-        self.handlers.lock().expect("event handlers lock").push(handler);
+        self.handlers
+            .lock()
+            .expect("event handlers lock")
+            .push(handler);
     }
 
     pub fn emit(&self, event: Event) {

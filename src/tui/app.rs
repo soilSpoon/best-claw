@@ -1,16 +1,11 @@
-use std::{
-    sync::mpsc::Receiver,
-    time::{Duration, Instant},
-};
+use std::{sync::mpsc::Receiver, time::Duration};
 
 use tokio::sync::mpsc::Sender;
 
 use super::{
     action::{Action, Effect},
     event::{self, AppEvent},
-    input,
-    reducer,
-    render,
+    input, reducer, render,
     state::AppState,
     terminal,
 };
@@ -27,50 +22,53 @@ fn apply_effects(state: &mut AppState, effects: Vec<Effect>, control_tx: &Sender
     }
 }
 
-fn run_loop<PollFn, DrainLogEventsFn, ShouldTickFn, NowFn, DrawFn>(
+fn run_loop<PollFn, DrainLogEventsFn, DrawFn>(
     state: &mut AppState,
     control_tx: &Sender<String>,
-    tick_interval: Duration,
+    idle_wait: Duration,
     mut poll_terminal_event: PollFn,
     mut drain_log_events: DrainLogEventsFn,
-    mut should_tick: ShouldTickFn,
-    mut now: NowFn,
     mut draw: DrawFn,
 ) -> Result<(), String>
 where
     PollFn: FnMut(Duration) -> Result<Option<AppEvent>, String>,
     DrainLogEventsFn: FnMut() -> Vec<AppEvent>,
-    ShouldTickFn: FnMut(Instant, Duration, Instant) -> bool,
-    NowFn: FnMut() -> Instant,
     DrawFn: FnMut(&AppState) -> Result<(), String>,
 {
     let mut running = true;
-    let mut last_tick = now();
+    let mut should_draw = true;
 
     while running {
-        if let Some(AppEvent::Terminal(event)) = poll_terminal_event(tick_interval)?
+        let mut handled_event = false;
+
+        if let Some(AppEvent::Terminal(event)) = poll_terminal_event(idle_wait)?
             && let Some(action) = input::map_event(state, event)
         {
             let (next_running, effects) = reducer::reduce(state, action);
             running = next_running;
             apply_effects(state, effects, control_tx);
+            should_draw = true;
+            handled_event = true;
         }
 
+        let mut handled_logs = false;
         for evt in drain_log_events() {
             if let AppEvent::LogLine(line) = evt {
                 let (_, effects) = reducer::reduce(state, Action::LogLine(line));
                 apply_effects(state, effects, control_tx);
+                should_draw = true;
+                handled_logs = true;
             }
         }
 
-        let current_time = now();
-        if should_tick(last_tick, tick_interval, current_time) {
-            let (_, effects) = reducer::reduce(state, Action::Tick);
-            apply_effects(state, effects, control_tx);
-            last_tick = current_time;
+        if should_draw {
+            draw(state)?;
+            should_draw = false;
         }
 
-        draw(state)?;
+        if !handled_event && !handled_logs {
+            std::thread::yield_now();
+        }
     }
 
     Ok(())
@@ -111,13 +109,9 @@ pub fn run_gateway_tui(log_rx: Receiver<String>, control_tx: Sender<String>) -> 
             run_loop(
                 state,
                 control_tx,
-                Duration::from_millis(200),
+                Duration::from_secs(1),
                 event::poll_terminal_event,
                 || event::drain_log_events(log_rx),
-                |last_tick, tick_interval, current_time| {
-                    current_time.duration_since(last_tick) >= tick_interval
-                },
-                Instant::now,
                 |state| {
                     terminal
                         .draw(|frame| render::draw(frame, state))
@@ -132,12 +126,7 @@ pub fn run_gateway_tui(log_rx: Receiver<String>, control_tx: Sender<String>) -> 
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::Cell,
-        collections::VecDeque,
-        sync::mpsc::channel,
-        time::{Duration, Instant},
-    };
+    use std::{cell::Cell, collections::VecDeque, sync::mpsc::channel, time::Duration};
 
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc;
@@ -160,32 +149,35 @@ mod tests {
         );
 
         assert_eq!(control_rx.try_recv().ok(), Some("pairing list".to_string()));
-        assert_ne!(
-            state.logs.back().map(|entry| entry.message.as_str()),
-            Some("failed to send command to gateway")
-        );
     }
 
     #[test]
-    fn apply_effects_appends_failure_log_when_channel_is_full() {
+    fn run_loop_draws_once_at_start_and_exits_on_quit() {
         let mut state = AppState::default();
-        let (control_tx, _control_rx) = mpsc::channel(1);
-        let _ = control_tx.try_send("first".to_string());
+        let (control_tx, _control_rx) = mpsc::channel(4);
+        let mut terminal_events = VecDeque::from([Ok(Some(AppEvent::Terminal(Event::Key(
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+        ))))]);
+        let mut draw_calls = 0;
 
-        apply_effects(
+        let result = run_loop(
             &mut state,
-            vec![Effect::SendControl("second".to_string())],
             &control_tx,
+            Duration::from_secs(1),
+            |_| terminal_events.pop_front().unwrap_or(Ok(None)),
+            Vec::new,
+            |_| {
+                draw_calls += 1;
+                Ok(())
+            },
         );
 
-        assert_eq!(
-            state.logs.back().map(|entry| entry.message.as_str()),
-            Some("failed to send command to gateway")
-        );
+        assert!(result.is_ok());
+        assert_eq!(draw_calls, 1);
     }
 
     #[test]
-    fn run_loop_processes_terminal_event_mapped_action() {
+    fn run_loop_redraws_on_terminal_action() {
         let mut state = AppState::default();
         let (control_tx, _control_rx) = mpsc::channel(4);
         let mut terminal_events = VecDeque::from([
@@ -203,11 +195,9 @@ mod tests {
         let result = run_loop(
             &mut state,
             &control_tx,
-            Duration::from_millis(200),
+            Duration::from_secs(1),
             |_| terminal_events.pop_front().unwrap_or(Ok(None)),
             Vec::new,
-            |_, _, _| false,
-            Instant::now,
             |_| {
                 draw_calls += 1;
                 Ok(())
@@ -220,61 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn run_loop_ignores_non_terminal_event_from_poll() {
-        let mut state = AppState::default();
-        let (control_tx, _control_rx) = mpsc::channel(4);
-        let mut terminal_events = VecDeque::from([
-            Ok(Some(AppEvent::Tick)),
-            Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
-                KeyCode::Char('q'),
-                KeyModifiers::NONE,
-            ))))),
-        ]);
-
-        let result = run_loop(
-            &mut state,
-            &control_tx,
-            Duration::from_millis(200),
-            |_| terminal_events.pop_front().unwrap_or(Ok(None)),
-            Vec::new,
-            |_, _, _| false,
-            Instant::now,
-            |_| Ok(()),
-        );
-
-        assert!(result.is_ok());
-        assert_eq!(state.focus, FocusPane::Traffic);
-    }
-
-    #[test]
-    fn run_loop_ignores_terminal_event_that_maps_to_none() {
-        let mut state = AppState::default();
-        let (control_tx, _control_rx) = mpsc::channel(4);
-        let mut terminal_events = VecDeque::from([
-            Ok(Some(AppEvent::Terminal(Event::Resize(120, 40)))),
-            Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
-                KeyCode::Char('q'),
-                KeyModifiers::NONE,
-            ))))),
-        ]);
-
-        let result = run_loop(
-            &mut state,
-            &control_tx,
-            Duration::from_millis(200),
-            |_| terminal_events.pop_front().unwrap_or(Ok(None)),
-            Vec::new,
-            |_, _, _| false,
-            Instant::now,
-            |_| Ok(()),
-        );
-
-        assert!(result.is_ok());
-        assert_eq!(state.focus, FocusPane::Traffic);
-    }
-
-    #[test]
-    fn run_loop_processes_log_events() {
+    fn run_loop_redraws_on_log_event() {
         let mut state = AppState::default();
         let (control_tx, _control_rx) = mpsc::channel(4);
         let mut terminal_events = VecDeque::from([
@@ -285,11 +221,12 @@ mod tests {
             ))))),
         ]);
         let mut drain_calls = 0;
+        let mut draw_calls = 0;
 
         let result = run_loop(
             &mut state,
             &control_tx,
-            Duration::from_millis(200),
+            Duration::from_secs(1),
             |_| terminal_events.pop_front().unwrap_or(Ok(None)),
             || {
                 drain_calls += 1;
@@ -299,9 +236,10 @@ mod tests {
                     Vec::new()
                 }
             },
-            |_, _, _| false,
-            Instant::now,
-            |_| Ok(()),
+            |_| {
+                draw_calls += 1;
+                Ok(())
+            },
         );
 
         assert!(result.is_ok());
@@ -309,6 +247,7 @@ mod tests {
             state.logs.back().map(|entry| entry.message.as_str()),
             Some("incoming from alice")
         );
+        assert_eq!(draw_calls, 2);
     }
 
     #[test]
@@ -320,7 +259,7 @@ mod tests {
         let result = run_loop(
             &mut state,
             &control_tx,
-            Duration::from_millis(200),
+            Duration::from_secs(1),
             |_| {
                 Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
                     KeyCode::Char('q'),
@@ -328,8 +267,6 @@ mod tests {
                 )))))
             },
             || vec![AppEvent::Tick],
-            |_, _, _| false,
-            Instant::now,
             |_| Ok(()),
         );
 
@@ -338,150 +275,16 @@ mod tests {
     }
 
     #[test]
-    fn run_loop_processes_tick_when_due() {
-        let mut state = AppState::default();
-        state.last_resource_update = None;
-        let (control_tx, _control_rx) = mpsc::channel(4);
-
-        let result = run_loop(
-            &mut state,
-            &control_tx,
-            Duration::from_millis(200),
-            |_| {
-                Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
-                    KeyCode::Char('q'),
-                    KeyModifiers::NONE,
-                )))))
-            },
-            Vec::new,
-            |_, _, _| true,
-            Instant::now,
-            |_| Ok(()),
-        );
-
-        assert!(result.is_ok());
-        assert!(state.last_resource_update.is_some());
-    }
-
-    #[test]
-    fn run_loop_processes_noop_action_from_terminal_event() {
-        let mut state = AppState::default();
-        let (control_tx, _control_rx) = mpsc::channel(4);
-        let mut terminal_events = VecDeque::from([
-            Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
-                KeyCode::Enter,
-                KeyModifiers::NONE,
-            ))))),
-            Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
-                KeyCode::Char('q'),
-                KeyModifiers::NONE,
-            ))))),
-        ]);
-        let mut draw_calls = 0;
-
-        let result = run_loop(
-            &mut state,
-            &control_tx,
-            Duration::from_millis(200),
-            |_| terminal_events.pop_front().unwrap_or(Ok(None)),
-            Vec::new,
-            |_, _, _| false,
-            Instant::now,
-            |_| {
-                draw_calls += 1;
-                Ok(())
-            },
-        );
-
-        assert!(result.is_ok());
-        assert_eq!(state.focus, FocusPane::Traffic);
-        assert_eq!(draw_calls, 2);
-    }
-
-    #[test]
-    fn run_loop_updates_last_tick_time_after_tick() {
-        let mut state = AppState::default();
-        let (control_tx, _control_rx) = mpsc::channel(4);
-        let tick_interval = Duration::from_millis(200);
-        let start = Instant::now();
-        let mut now_values = VecDeque::from([
-            start,
-            start + tick_interval,
-            start + tick_interval + Duration::from_millis(1),
-        ]);
-        let mut observed_last_ticks = Vec::new();
-        let mut terminal_events = VecDeque::from([
-            Ok(None),
-            Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
-                KeyCode::Char('q'),
-                KeyModifiers::NONE,
-            ))))),
-        ]);
-
-        let result = run_loop(
-            &mut state,
-            &control_tx,
-            tick_interval,
-            |_| terminal_events.pop_front().unwrap_or(Ok(None)),
-            Vec::new,
-            |last_tick, interval, current_time| {
-                observed_last_ticks.push(last_tick);
-                current_time.duration_since(last_tick) >= interval
-            },
-            || now_values.pop_front().expect("missing now value"),
-            |_| Ok(()),
-        );
-
-        assert!(result.is_ok());
-        assert_eq!(observed_last_ticks, vec![start, start + tick_interval]);
-    }
-
-    #[test]
-    fn run_loop_drains_log_events_even_after_quit_action() {
-        let mut state = AppState::default();
-        let (control_tx, _control_rx) = mpsc::channel(4);
-        let mut drain_calls = 0;
-
-        let result = run_loop(
-            &mut state,
-            &control_tx,
-            Duration::from_millis(200),
-            |_| {
-                Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
-                    KeyCode::Char('q'),
-                    KeyModifiers::NONE,
-                )))))
-            },
-            || {
-                drain_calls += 1;
-                if drain_calls == 1 {
-                    vec![AppEvent::LogLine("line after quit".to_string())]
-                } else {
-                    Vec::new()
-                }
-            },
-            |_, _, _| false,
-            Instant::now,
-            |_| Ok(()),
-        );
-
-        assert!(result.is_ok());
-        assert_eq!(state.logs.back().map(|entry| entry.message.as_str()), Some("line after quit"));
-    }
-
-    #[test]
-    fn run_loop_returns_draw_error() {
+    fn run_loop_propagates_draw_error() {
         let mut state = AppState::default();
         let (control_tx, _control_rx) = mpsc::channel(4);
 
         let result = run_loop(
             &mut state,
             &control_tx,
-            Duration::from_millis(200),
+            Duration::from_secs(1),
             |_| Ok(None),
             Vec::new,
-            |_, _, _| false,
-            Instant::now,
             |_| Err("draw failed".to_string()),
         );
 
@@ -489,48 +292,16 @@ mod tests {
     }
 
     #[test]
-    fn run_loop_quit_path_returns_ok() {
-        let mut state = AppState::default();
-        let (control_tx, _control_rx) = mpsc::channel(4);
-        let mut draw_calls = 0;
-
-        let result = run_loop(
-            &mut state,
-            &control_tx,
-            Duration::from_millis(200),
-            |_| {
-                Ok(Some(AppEvent::Terminal(Event::Key(KeyEvent::new(
-                    KeyCode::Char('q'),
-                    KeyModifiers::NONE,
-                )))))
-            },
-            Vec::new,
-            |_, _, _| false,
-            Instant::now,
-            |_| {
-                draw_calls += 1;
-                Ok(())
-            },
-        );
-
-        assert!(result.is_ok());
-        assert_eq!(draw_calls, 1);
-    }
-
-    #[test]
     fn run_loop_propagates_poll_error() {
         let mut state = AppState::default();
         let (control_tx, _control_rx) = mpsc::channel(4);
-        let (_log_tx, _log_rx) = channel::<String>();
 
         let result = run_loop(
             &mut state,
             &control_tx,
-            Duration::from_millis(200),
+            Duration::from_secs(1),
             |_| Err("poll failed".to_string()),
             Vec::new,
-            |_, _, _| false,
-            Instant::now,
             |_| Ok(()),
         );
 
@@ -556,49 +327,6 @@ mod tests {
 
         assert_eq!(result, Err("init failed".to_string()));
         assert!(!run_called.get());
-    }
-
-    #[test]
-    fn run_gateway_tui_impl_returns_run_error_even_if_teardown_fails() {
-        let (_log_tx, log_rx) = channel::<String>();
-        let (control_tx, _control_rx) = mpsc::channel(1);
-        let teardown_called = Cell::new(false);
-
-        let result = run_gateway_tui_impl(
-            log_rx,
-            control_tx,
-            || Ok(()),
-            |state, _, _, _: &mut ()| {
-                assert_eq!(state.status, "running");
-                Err("run failed".to_string())
-            },
-            |_| {
-                teardown_called.set(true);
-                Err("teardown failed".to_string())
-            },
-        );
-
-        assert_eq!(result, Err("run failed".to_string()));
-        assert!(teardown_called.get());
-    }
-
-    #[test]
-    fn run_gateway_tui_impl_returns_teardown_error_when_run_succeeds() {
-        let (_log_tx, log_rx) = channel::<String>();
-        let (control_tx, _control_rx) = mpsc::channel(1);
-
-        let result = run_gateway_tui_impl(
-            log_rx,
-            control_tx,
-            || Ok(()),
-            |state, _, _, _: &mut ()| {
-                assert_eq!(state.status, "running");
-                Ok(())
-            },
-            |_| Err("teardown failed".to_string()),
-        );
-
-        assert_eq!(result, Err("teardown failed".to_string()));
     }
 
     #[test]

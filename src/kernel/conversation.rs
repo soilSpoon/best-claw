@@ -4,28 +4,26 @@ use std::{
 };
 
 use async_trait::async_trait;
-use tokio::{runtime::Handle, task::block_in_place};
+use chrono::{Local, Utc};
 
 use crate::{
-    app::{
-        memory::{
-            CompactConfig, SqliteMemoryStore, build_turn_text_with_history, estimate_tokens,
-            keep_recent_tokens_for_window, resolve_context_window,
-        },
-        oauth::run_auth_login_for_tui,
-        skills::SkillDescriptor,
-    },
+    app::{memory::SqliteMemoryStore, oauth::run_auth_login_for_tui, skills::SkillDescriptor},
     core::{gateway_control::GatewayControlCommand, profile::compose_turn_input},
-    extensions::telegram_gateway::parse_gateway_control_command,
     kernel::{
         CompletionRequest, GatewayRuntimeContext, LlmDriver, Message as LlmMessage,
         SecurityPolicyPort, SystemPromptPort, ToolRegistryPort, ToolSpec, ToolsPayload,
     },
 };
 
+mod memory_pipeline;
+pub(crate) mod pre_turn_pipeline;
+mod prompt_pipeline;
+mod tool_pipeline;
+mod turn_pipeline;
+
 pub(crate) fn build_gateway_completion_request(
     model: &str,
-    system_prompt: &str,
+    static_system_prompt: &str,
     sender_id: i64,
     chat_id: &str,
     dm_policy: &str,
@@ -35,7 +33,8 @@ pub(crate) fn build_gateway_completion_request(
     let request = CompletionRequest {
         model: model.to_string(),
         messages: vec![
-            LlmMessage::system(system_prompt.to_string()),
+            LlmMessage::system(static_system_prompt.to_string()),
+            LlmMessage::system(compose_dynamic_time_system_prompt()),
             LlmMessage::user(turn_input.clone()),
         ],
         max_tokens: Some(4096),
@@ -43,6 +42,14 @@ pub(crate) fn build_gateway_completion_request(
         stream: false,
     };
     (request, turn_input)
+}
+
+fn compose_dynamic_time_system_prompt() -> String {
+    let utc = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let local = Local::now();
+    let timezone = local.format("%Z").to_string();
+    let local_value = local.format("%Y-%m-%d %H:%M:%S %:z").to_string();
+    format!("Current time: {utc} | Local ({timezone}): {local_value}")
 }
 
 pub(crate) struct ConversationTurn {
@@ -79,33 +86,79 @@ impl SystemPromptPort for StaticSystemPrompt {
 
 pub(crate) struct SkillToolRegistry {
     tools: Vec<ToolSpec>,
+    skills: Vec<SkillDescriptor>,
+    skill_bodies: Vec<String>,
 }
 
 impl SkillToolRegistry {
     pub fn from_skills(skills: &[SkillDescriptor]) -> Self {
-        let tools = skills
-            .iter()
-            .map(|skill| {
-                ToolSpec::new(
-                    format!("skill_{}", skill.name.replace('-', "_")),
-                    format!(
-                        "Run skill {} (version {}, source {}).",
-                        skill.name, skill.version, skill.source
-                    ),
-                    serde_json::json!({
-                        "type": "object",
-                        "properties": {
-                            "input": {
-                                "type": "string",
-                                "description": format!("Input for skill {}", skill.name)
-                            }
-                        },
-                        "required": ["input"]
-                    }),
-                )
+        let mut tools = Vec::new();
+        let mut local_skills = Vec::new();
+        let mut skill_bodies = Vec::new();
+
+        for skill in skills {
+            tools.push(ToolSpec::new(
+                format!("skill_{}", skill.name.replace('-', "_")),
+                format!(
+                    "Run skill {} (version {}, source {}).",
+                    skill.name, skill.version, skill.source
+                ),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "input": {
+                            "type": "string",
+                            "description": format!("Input for skill {}", skill.name)
+                        }
+                    },
+                    "required": ["input"]
+                }),
+            ));
+
+            local_skills.push(skill.clone());
+            let body = std::fs::read_to_string(&skill.source)
+                .unwrap_or_else(|err| format!("failed loading skill {}: {err}", skill.name));
+            skill_bodies.push(body);
+        }
+
+        Self {
+            tools,
+            skills: local_skills,
+            skill_bodies,
+        }
+    }
+
+    pub(crate) fn execute_skill_call(
+        &self,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> String {
+        let Some(idx) = self.tools.iter().position(|tool| tool.name == tool_name) else {
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("unknown skill tool '{tool_name}'")
             })
-            .collect();
-        Self { tools }
+            .to_string();
+        };
+
+        let input = arguments
+            .get("input")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        let skill = &self.skills[idx];
+        let body = &self.skill_bodies[idx];
+
+        serde_json::json!({
+            "ok": true,
+            "skill": {
+                "name": skill.name,
+                "version": skill.version,
+                "source": skill.source,
+            },
+            "input": input,
+            "content_markdown": body,
+        })
+        .to_string()
     }
 }
 
@@ -118,6 +171,10 @@ impl ToolRegistryPort for SkillToolRegistry {
         _text: &str,
     ) -> ToolsPayload {
         ToolsPayload::new(self.tools.clone())
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 
@@ -200,246 +257,39 @@ pub(crate) async fn handle_basic_gateway_control(
 }
 
 impl ConversationKernel {
-    fn status_reply(&self, chat_id: &str) -> String {
-        let model = self.runtime.model_config.current_model();
-        let context_window = resolve_context_window(&model);
-        let thread_id = format!("tg:chat:{chat_id}");
-        match &self.memory_store {
-            Some(store) => match store.thread_status(&thread_id, context_window) {
-                Ok(snapshot) => format!(
-                    "status\nthread={}\ninput_tokens={}\noutput_tokens={}\ntotal_tokens={}\ncontext_window={}\npressure={} ({:.1}%)\ncompactions={}",
-                    thread_id,
-                    snapshot.input_tokens,
-                    snapshot.output_tokens,
-                    snapshot.total_tokens,
-                    snapshot.context_window,
-                    snapshot.pressure_label,
-                    snapshot.pressure_percent,
-                    snapshot.compaction_count,
-                ),
-                Err(err) => format!("status unavailable: {err}"),
-            },
-            None => "memory is disabled".to_string(),
-        }
-    }
-
-    async fn handle_control_command(
-        &mut self,
-        command: GatewayControlCommand,
-        chat_id: &str,
-    ) -> BasicGatewayControlResult {
-        if let Some(result) = handle_basic_gateway_control(&self.runtime, &command).await {
+    pub async fn handle_turn(&mut self, turn: ConversationTurn) -> ConversationTurnResult {
+        if let Some(result) =
+            pre_turn_pipeline::run_security_gate(self.security_policy.as_ref(), &turn)
+        {
             return result;
         }
 
-        match command {
-            GatewayControlCommand::Status => {
-                let reply = self.status_reply(chat_id);
-                BasicGatewayControlResult {
-                    logs: Vec::new(),
-                    reply,
-                }
-            }
-            _ => unreachable!("non-status command should be handled by basic control handler"),
-        }
-    }
-
-    pub async fn handle_turn(&mut self, turn: ConversationTurn) -> ConversationTurnResult {
-        let decision = self.security_policy.evaluate_sender(
-            turn.sender_id,
-            &turn.sender_text_id,
-            &turn.chat_id,
-        );
-
-        match decision {
-            Ok(access) => {
-                if !access.allowed {
-                    let mut logs = Vec::new();
-                    if let Some(event_log) = access.event_log {
-                        logs.push(event_log);
-                    }
-                    return ConversationTurnResult {
-                        blocked: true,
-                        user_notice: access.user_notice,
-                        reply: None,
-                        logs,
-                        compaction_notice: None,
-                    };
-                }
-            }
-            Err(err) => {
-                return ConversationTurnResult {
-                    blocked: true,
-                    user_notice: None,
-                    reply: None,
-                    logs: vec![format!("security policy error: {err}")],
-                    compaction_notice: None,
-                };
-            }
-        }
-
-        if let Some(control_command) = parse_gateway_control_command(&turn.text) {
-            let control_result = self.handle_control_command(control_command, &turn.chat_id).await;
-            return ConversationTurnResult {
-                blocked: false,
-                user_notice: None,
-                reply: Some(control_result.reply),
-                logs: control_result.logs,
-                compaction_notice: None,
-            };
+        if let Some(result) =
+            pre_turn_pipeline::run_control_routing(&self.runtime, self.memory_store.as_ref(), &turn)
+                .await
+        {
+            return result;
         }
 
         let model = self.runtime.model_config.current_model();
-        let mut logs = vec![format!("incoming from {}: {}", turn.sender_text_id, turn.text)];
-        logs.push("model request started".to_string());
-        let prompt_started = std::time::Instant::now();
 
-        let thread_id = if let Some(store) = &self.memory_store {
-            match store.get_or_create_thread(
-                &turn.sender_text_id,
-                "telegram",
-                &turn.chat_id,
-                turn.now_epoch_secs,
-            ) {
-                Ok(thread) => Some(thread.thread_id),
-                Err(err) => {
-                    logs.push(format!("memory disabled for this turn: {err}"));
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        let context_window = resolve_context_window(&model);
-        let keep_recent = keep_recent_tokens_for_window(context_window);
-
-        let history_slice = if let (Some(store), Some(tid)) = (&self.memory_store, &thread_id) {
-            store.load_history_slice(tid, keep_recent).ok()
-        } else {
-            None
-        };
-
-        let text_with_history = build_turn_text_with_history(
-            history_slice.as_ref(),
-            &turn.text,
-            self.prompt.system_prompt(),
-            context_window,
-        );
-
-        let (request, turn_input) = build_gateway_completion_request(
-            &model,
-            self.prompt.system_prompt(),
-            turn.sender_id,
-            &turn.chat_id,
-            self.runtime.dm_policy(),
-            &text_with_history,
-        );
-
-        if let (Some(store), Some(tid)) = (&self.memory_store, &thread_id) {
-            let _ = store.insert_message(tid, "user", &turn.text, false, None, turn.now_epoch_secs);
-        }
-
-        let tools_payload = self.tool_registry.tools_for_message(
-            turn.sender_id,
-            &turn.sender_text_id,
-            &turn.chat_id,
-            &turn.text,
-        );
-        let tools_opt = if tools_payload.is_empty() {
-            None
-        } else {
-            Some(&tools_payload)
-        };
-
-        let (reply, prompt_tokens, completion_tokens) =
-            match self.driver.complete(&request, tools_opt).await {
-                Ok(response) => (
-                    response.text().to_string(),
-                    response.usage.prompt_tokens,
-                    response.usage.completion_tokens,
-                ),
-                Err(err) => {
-                    logs.push(err.to_string());
-                    ("model request failed".to_string(), 0, 0)
-                }
-            };
-
-        let mut compaction_notice = None;
-        if let (Some(store), Some(tid)) = (&self.memory_store, &thread_id) {
-            let _ = store.insert_message(tid, "assistant", &reply, false, None, now_epoch_secs());
-            let estimated_input =
-                estimate_tokens(self.prompt.system_prompt()).saturating_add(estimate_tokens(&turn_input));
-            let _ = store.update_usage(
-                tid,
-                estimated_input,
-                prompt_tokens,
-                completion_tokens,
-                now_epoch_secs(),
-            );
-            let keep_recent = keep_recent_tokens_for_window(resolve_context_window(&model));
-            let context_window = resolve_context_window(&model);
-            let summarizer_driver = Arc::clone(&self.driver);
-            let summarizer_model = model.clone();
-            let compact_result = store.compact_thread_if_needed(
-                tid,
-                keep_recent,
-                context_window,
-                &CompactConfig::default(),
-                move |source| {
-                    block_in_place(|| {
-                        let request = CompletionRequest {
-                            model: summarizer_model.clone(),
-                            messages: vec![
-                                LlmMessage::system("You summarize older conversation history for compaction. Preserve user preferences, decisions, unresolved tasks, and critical facts in concise bullet points.".to_string()),
-                                LlmMessage::user(source.to_string()),
-                            ],
-                            max_tokens: Some(1024),
-                            temperature: Some(0.2),
-                            stream: false,
-                        };
-
-                        match Handle::current()
-                            .block_on(async { summarizer_driver.complete(&request, None).await })
-                        {
-                            Ok(response) => Ok(response.text().to_string()),
-                            Err(err) => Err(format!("summarizer unavailable: {err}")),
-                        }
-                    })
-                },
-            );
-
-            match compact_result {
-                Ok(true) => {
-                    logs.push(format!("compaction applied for thread {tid}"));
-                }
-                Ok(false) => {}
-                Err(err) => {
-                    logs.push(format!(
-                        "compaction failed for thread {tid}: {err}; will retry next turn"
-                    ));
-                    compaction_notice = Some(
-                        "memory compaction failed this turn. I will retry automatically on your next message."
-                            .to_string(),
-                    );
-                }
-            }
-        }
-
-        let prompt_elapsed_ms = prompt_started.elapsed().as_millis();
-        logs.push(format!("model request finished in {prompt_elapsed_ms}ms"));
-        logs.push(format!(
-            "reply to {}: {}",
-            turn.sender_text_id,
-            reply.replace('\n', " ")
-        ));
+        let pipeline_result = turn_pipeline::run_turn_pipeline(turn_pipeline::TurnPipelineInput {
+            driver: Arc::clone(&self.driver),
+            system_prompt: self.prompt.as_ref(),
+            tool_registry: self.tool_registry.as_ref(),
+            memory_store: self.memory_store.as_ref(),
+            model: &model,
+            dm_policy: self.runtime.dm_policy(),
+            turn: &turn,
+        })
+        .await;
 
         ConversationTurnResult {
             blocked: false,
             user_notice: None,
-            reply: Some(reply),
-            logs,
-            compaction_notice,
+            reply: Some(pipeline_result.reply),
+            logs: pipeline_result.logs,
+            compaction_notice: pipeline_result.compaction_notice,
         }
     }
 }

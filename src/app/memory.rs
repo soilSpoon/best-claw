@@ -7,8 +7,8 @@ use rusqlite::{Connection, params};
 
 use super::skills::SkillDescriptor;
 use crate::kernel::{
-    MemoryHistorySlice, MemorySkillDescriptor, MemorySkillRecord, MemoryStatusSnapshot,
-    MemoryStorePort,
+    MemoryCompactionParams, MemoryHistorySlice, MemorySkillDescriptor, MemorySkillRecord,
+    MemoryStatusSnapshot, MemoryStorePort,
 };
 
 #[derive(Debug, Clone)]
@@ -94,9 +94,13 @@ impl SqliteMemoryStore {
         cfg: &CompactConfig,
         summarizer: &mut dyn FnMut(&str) -> Result<String, String>,
     ) -> Result<bool, String> {
-        self.compact_thread_if_needed(thread_id, keep_recent_tokens, context_window, cfg, |source| {
-            summarizer(source)
-        })
+        self.compact_thread_if_needed(
+            thread_id,
+            keep_recent_tokens,
+            context_window,
+            cfg,
+            |source| summarizer(source),
+        )
     }
 
     fn open_connection(&self) -> Result<Connection, String> {
@@ -616,16 +620,14 @@ impl MemoryStorePort for SqliteMemoryStore {
         external_thread_id: &str,
         now_epoch: i64,
     ) -> Result<String, String> {
-        Ok(
-            SqliteMemoryStore::get_or_create_thread(
-                self,
-                user_id,
-                channel,
-                external_thread_id,
-                now_epoch,
-            )?
-            .thread_id,
-        )
+        Ok(SqliteMemoryStore::get_or_create_thread(
+            self,
+            user_id,
+            channel,
+            external_thread_id,
+            now_epoch,
+        )?
+        .thread_id)
     }
 
     fn insert_message(
@@ -707,17 +709,14 @@ impl MemoryStorePort for SqliteMemoryStore {
         thread_id: &str,
         keep_recent_tokens: u32,
         context_window: u32,
-        max_history_messages: usize,
-        token_threshold_ratio: f64,
-        max_source_chars: usize,
-        max_summary_chars: usize,
+        params: MemoryCompactionParams,
         summarizer: &mut dyn FnMut(&str) -> Result<String, String>,
     ) -> Result<bool, String> {
         let cfg = CompactConfig {
-            max_history_messages,
-            token_threshold_ratio,
-            max_source_chars,
-            max_summary_chars,
+            max_history_messages: params.max_history_messages,
+            token_threshold_ratio: params.token_threshold_ratio,
+            max_source_chars: params.max_source_chars,
+            max_summary_chars: params.max_summary_chars,
         };
         self.compact_thread_if_needed_with(
             thread_id,
@@ -759,10 +758,10 @@ pub(crate) fn estimate_tokens(text: &str) -> u32 {
 }
 
 fn chrono_now_epoch() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_secs() as i64,
-        Err(_) => 0,
-    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 fn truncate_chars(input: &str, max_chars: usize) -> String {
@@ -827,7 +826,10 @@ mod tests {
         ffi::OsString,
         fs,
         path::PathBuf,
-        sync::{MutexGuard, atomic::{AtomicU64, Ordering}},
+        sync::{
+            MutexGuard,
+            atomic::{AtomicU64, Ordering},
+        },
     };
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -879,10 +881,18 @@ mod tests {
             std::process::id(),
             seq
         ));
-        if path.exists() {
-            let _ = std::fs::remove_file(&path);
-        }
+        let _ = std::fs::remove_file(&path);
         SqliteMemoryStore::open_for_test(path).expect("open test sqlite store")
+    }
+
+    fn unused_ok_summarizer(_source: &str) -> Result<String, String> {
+        Ok("unused".to_string())
+    }
+
+    #[test]
+    fn unused_ok_summarizer_returns_expected_text() {
+        let out = unused_ok_summarizer("ignored").expect("helper summarizer should succeed");
+        assert_eq!(out, "unused");
     }
 
     #[test]
@@ -1260,7 +1270,14 @@ mod tests {
             .expect("thread");
 
         store
-            .insert_message(&thread.thread_id, "summary", "already summarized", true, None, 10)
+            .insert_message(
+                &thread.thread_id,
+                "summary",
+                "already summarized",
+                true,
+                None,
+                10,
+            )
             .expect("insert summary");
 
         let compacted = store
@@ -1269,7 +1286,7 @@ mod tests {
                 100,
                 128_000,
                 &CompactConfig::default(),
-                |_source| Ok("unused".to_string()),
+                unused_ok_summarizer,
             )
             .expect("compact thread");
 
@@ -1304,9 +1321,7 @@ mod tests {
         };
 
         let compacted = store
-            .compact_thread_if_needed(&thread.thread_id, 100, 128_000, &cfg, |_source| {
-                Ok("unused".to_string())
-            })
+            .compact_thread_if_needed(&thread.thread_id, 100, 128_000, &cfg, unused_ok_summarizer)
             .expect("compact thread");
 
         assert!(!compacted);
@@ -1333,9 +1348,7 @@ mod tests {
         };
 
         let compacted = store
-            .compact_thread_if_needed(&thread.thread_id, 10_000, 64, &cfg, |_source| {
-                Ok("unused".to_string())
-            })
+            .compact_thread_if_needed(&thread.thread_id, 10_000, 64, &cfg, unused_ok_summarizer)
             .expect("compact thread");
 
         assert!(!compacted);
@@ -1360,9 +1373,7 @@ mod tests {
         };
 
         let compacted = store
-            .compact_thread_if_needed(&thread.thread_id, 0, 128_000, &cfg, |_source| {
-                Ok("unused".to_string())
-            })
+            .compact_thread_if_needed(&thread.thread_id, 0, 128_000, &cfg, unused_ok_summarizer)
             .expect("compact thread");
 
         assert!(!compacted);
@@ -1694,7 +1705,14 @@ mod tests {
             .insert_message(&thread.thread_id, "user", &"a".repeat(80), false, None, 10)
             .expect("insert first");
         store
-            .insert_message(&thread.thread_id, "assistant", &"b".repeat(80), false, None, 11)
+            .insert_message(
+                &thread.thread_id,
+                "assistant",
+                &"b".repeat(80),
+                false,
+                None,
+                11,
+            )
             .expect("insert second");
         store
             .insert_message(&thread.thread_id, "user", "tail", false, None, 12)
@@ -1731,5 +1749,142 @@ mod tests {
             summary_content,
             format!("[Compaction summary]\n{}", "x".repeat(16))
         );
+    }
+
+    #[test]
+    fn sqlite_memory_store_memory_store_port_trait_get_or_create_thread_mapping() {
+        use std::sync::Arc;
+
+        let store = temp_store();
+        let memory: Arc<dyn crate::kernel::MemoryStorePort> = Arc::new(store);
+
+        let thread_id = memory
+            .get_or_create_thread("trait-user-map", "telegram", "trait-chat-map", 1)
+            .expect("get/create thread via trait mapping");
+
+        assert_eq!(thread_id, "tg:chat:trait-chat-map");
+    }
+
+    #[test]
+    fn sqlite_memory_store_memory_store_port_trait_skills_sync_roundtrip() {
+        use std::sync::Arc;
+
+        let store = temp_store();
+        let memory: Arc<dyn crate::kernel::MemoryStorePort> = Arc::new(store);
+
+        memory
+            .sync_skills_registry(&[
+                crate::kernel::MemorySkillDescriptor {
+                    name: "trait-skill-a".to_string(),
+                    version: "1.0.0".to_string(),
+                    source: "profile/skills/trait-a.md".to_string(),
+                },
+                crate::kernel::MemorySkillDescriptor {
+                    name: "trait-skill-b".to_string(),
+                    version: "2.0.0".to_string(),
+                    source: "profile/skills/trait-b.md".to_string(),
+                },
+            ])
+            .expect("sync skills via trait mapping");
+
+        let enabled = memory
+            .enabled_skills()
+            .expect("enabled skills via trait mapping");
+        assert!(enabled.iter().all(|s| s.enabled));
+        assert!(enabled.iter().any(|s| s.skill_name == "trait-skill-a"));
+        assert!(enabled.iter().any(|s| s.skill_name == "trait-skill-b"));
+    }
+
+    #[test]
+    fn sqlite_memory_store_memory_store_port_trait_smoke() {
+        use std::sync::Arc;
+
+        let store = temp_store();
+        let memory: Arc<dyn crate::kernel::MemoryStorePort> = Arc::new(store);
+
+        let thread_id = memory
+            .get_or_create_thread("trait-user", "telegram", "trait-chat", 1)
+            .expect("get/create thread via trait");
+
+        memory
+            .insert_message(&thread_id, "user", "hello", false, None, 2)
+            .expect("insert user");
+        memory
+            .insert_message(&thread_id, "assistant", "hi", false, None, 3)
+            .expect("insert assistant");
+
+        let history = memory
+            .load_history_slice(&thread_id, 10_000)
+            .expect("load history via trait");
+        assert_eq!(history.recent.len(), 2);
+
+        memory
+            .update_usage(&thread_id, 10, 20, 30, 4)
+            .expect("update usage via trait");
+        let status = memory
+            .thread_status(&thread_id, 128_000)
+            .expect("status via trait");
+        assert_eq!(status.context_window, 128_000);
+        assert!(status.total_tokens >= 0);
+
+        memory
+            .sync_skills_registry(&[
+                crate::kernel::MemorySkillDescriptor {
+                    name: "skill-a".to_string(),
+                    version: "1.0.0".to_string(),
+                    source: "profile/skills/skill-a.md".to_string(),
+                },
+                crate::kernel::MemorySkillDescriptor {
+                    name: "skill-b".to_string(),
+                    version: "2.0.0".to_string(),
+                    source: "profile/skills/skill-b.md".to_string(),
+                },
+            ])
+            .expect("sync skills via trait");
+
+        let mut summarizer_calls = 0_usize;
+        let _ = memory
+            .compact_thread_if_needed(
+                &thread_id,
+                10_000,
+                128_000,
+                crate::kernel::MemoryCompactionParams {
+                    max_history_messages: 200,
+                    token_threshold_ratio: 0.7,
+                    max_source_chars: 12_000,
+                    max_summary_chars: 2_000,
+                },
+                &mut |_source| {
+                    summarizer_calls += 1;
+                    Ok("summary".to_string())
+                },
+            )
+            .expect("compact via trait");
+
+        assert_eq!(summarizer_calls, 0);
+    }
+
+    #[test]
+    fn home_env_guard_drop_restores_unset_home() {
+        let lock = crate::test_support::env_lock();
+        let previous_home = std::env::var_os("HOME");
+        unsafe {
+            std::env::remove_var("HOME");
+        }
+
+        {
+            let _guard = HomeEnvGuard {
+                _lock: lock,
+                previous_home: None,
+            };
+        }
+
+        assert!(std::env::var_os("HOME").is_none());
+        unsafe {
+            match previous_home {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
+        }
     }
 }

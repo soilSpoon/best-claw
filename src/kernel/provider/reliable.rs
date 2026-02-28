@@ -409,9 +409,10 @@ mod tests {
 
         let mut fallbacks = HashMap::new();
         fallbacks.insert("gpt-4".to_string(), vec!["gpt-3.5".to_string()]);
-        let reliable = ReliableDriver::new(vec![
-            ("overflow".to_string(), Arc::new(OverflowDriver) as Arc<dyn LlmDriver>)
-        ])
+        let reliable = ReliableDriver::new(vec![(
+            "overflow".to_string(),
+            Arc::new(OverflowDriver) as Arc<dyn LlmDriver>,
+        )])
         .with_model_fallbacks(fallbacks)
         .with_max_retries(1)
         .with_base_backoff_ms(1);
@@ -424,7 +425,10 @@ mod tests {
             stream: false,
         };
 
-        let err = reliable.complete(&request, None).await.expect_err("must fail");
+        let err = reliable
+            .complete(&request, None)
+            .await
+            .expect_err("must fail");
         if let LlmError::AllFailed { attempts } = err {
             assert_eq!(attempts.len(), 1);
             assert!(attempts[0].contains("overflow/gpt-4"));

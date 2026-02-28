@@ -19,6 +19,34 @@ fn approved_sender_id_from_output(output: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
+#[async_trait]
+impl ExtensionHandler for PairingExtension {
+    fn handles(&self, command: &Command) -> bool {
+        matches!(command, Command::PairingList | Command::PairingApprove(_))
+    }
+
+    async fn handle(
+        &self,
+        command: Command,
+        event_bus: &EventBus,
+        _state: &tokio::sync::Mutex<AppState>,
+    ) -> CommandOutput {
+        match command {
+            Command::PairingList => app::run_pairing_list(),
+            Command::PairingApprove(code) => {
+                let (exit_code, output) = app::run_pairing_approve(&code);
+                if exit_code == 0
+                    && let Some(sender_id) = approved_sender_id_from_output(&output)
+                {
+                    event_bus.emit(Event::PairingApproved { sender_id, code });
+                }
+                (exit_code, output)
+            }
+            _ => (1, "unsupported command for pairing extension".to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -88,7 +116,10 @@ mod tests {
 
     #[test]
     fn returns_none_for_non_matching_output() {
-        assert_eq!(approved_sender_id_from_output("pairing code not found"), None);
+        assert_eq!(
+            approved_sender_id_from_output("pairing code not found"),
+            None
+        );
     }
 
     #[test]
@@ -175,33 +206,5 @@ mod tests {
             assert_eq!(output, "pairing code not found: MISSING");
             assert!(seen.lock().expect("seen lock").is_empty());
         });
-    }
-}
-
-#[async_trait]
-impl ExtensionHandler for PairingExtension {
-    fn handles(&self, command: &Command) -> bool {
-        matches!(command, Command::PairingList | Command::PairingApprove(_))
-    }
-
-    async fn handle(
-        &self,
-        command: Command,
-        event_bus: &EventBus,
-        _state: &tokio::sync::Mutex<AppState>,
-    ) -> CommandOutput {
-        match command {
-            Command::PairingList => app::run_pairing_list(),
-            Command::PairingApprove(code) => {
-                let (exit_code, output) = app::run_pairing_approve(&code);
-                if exit_code == 0 {
-                    if let Some(sender_id) = approved_sender_id_from_output(&output) {
-                        event_bus.emit(Event::PairingApproved { sender_id, code });
-                    }
-                }
-                (exit_code, output)
-            }
-            _ => (1, "unsupported command for pairing extension".to_string()),
-        }
     }
 }

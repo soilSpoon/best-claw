@@ -3,11 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::{
-    core::{
-        commands::Command,
-        events::EventBus,
-        state::AppState,
-    },
+    core::{commands::Command, events::EventBus, state::AppState},
     extensions::{
         auth::AuthExtension, config::ConfigExtension, onboard::OnboardExtension,
         pairing::PairingExtension, telegram_gateway::TelegramGatewayExtension, tui::TuiExtension,
@@ -49,7 +45,15 @@ impl AppCore {
             ],
         }
     }
+}
 
+impl Default for AppCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppCore {
     pub async fn dispatch(&self, command: Command) -> CommandOutput {
         {
             let mut state = self.state.lock().await;

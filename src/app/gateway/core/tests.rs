@@ -3,22 +3,39 @@ use std::{
     ffi::OsString,
     fs,
     io::{Cursor, Read},
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use teloxide::Bot;
+
+struct TestAdapterRunner;
+
+#[async_trait]
+impl GatewayAdapterRunner for TestAdapterRunner {
+    async fn run(
+        &self,
+        _adapter: super::super::telegram_adapter::TelegramGatewayAdapter,
+        _kernel_state: Arc<tokio::sync::Mutex<ConversationKernel>>,
+    ) {
+    }
+}
+
+use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
 use crate::{
-    app::{memory::SqliteMemoryStore, skills::SkillDescriptor},
+    app::{
+        gateway::formatting::format_unknown_control_command, memory::SqliteMemoryStore,
+        skills::SkillDescriptor,
+    },
     kernel::{
+        AccessDecision, CompletionRequest, CompletionResponse, GatewayRuntimeContext, LlmDriver,
+        LlmError, ModelConfigPort, PairingControlPort, SecurityPolicyPort, StreamEvent,
+        SystemPromptPort, ToolRegistryPort, ToolSpec, ToolsPayload,
         conversation::{
             ConversationKernel, ConversationTurn, GatewayControlPort, SkillToolRegistry,
         },
-        AccessDecision, CompletionRequest, CompletionResponse, GatewayRuntimeContext, LlmDriver,
-        LlmError, ModelConfigPort, PairingControlPort, StreamEvent, ToolSpec, ToolsPayload,
     },
 };
-use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
-
 
 fn unique_temp_path(name: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -188,6 +205,10 @@ impl ToolRegistryPort for EmptyTools {
     ) -> ToolsPayload {
         ToolsPayload::default()
     }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -256,6 +277,10 @@ impl ToolRegistryPort for OneTool {
             serde_json::json!({"type": "object"}),
         )])
     }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 struct RecordingDriver {
@@ -284,6 +309,71 @@ impl LlmDriver for RecordingDriver {
                 completion_tokens: self.completion_tokens,
             },
         })
+    }
+
+    async fn stream(
+        &self,
+        _request: &CompletionRequest,
+        _tools: Option<&ToolsPayload>,
+    ) -> Result<StreamResult, LlmError> {
+        let stream = futures::stream::empty::<Result<StreamEvent, LlmError>>();
+        Ok(Box::pin(stream))
+    }
+
+    fn provider_name(&self) -> &str {
+        "test"
+    }
+}
+
+struct ToolLoopDriver {
+    first_tools_was_some: Arc<std::sync::Mutex<Option<bool>>>,
+    second_tools_was_some: Arc<std::sync::Mutex<Option<bool>>>,
+    call_count: Arc<std::sync::Mutex<u32>>,
+}
+
+#[async_trait]
+impl LlmDriver for ToolLoopDriver {
+    async fn complete(
+        &self,
+        _request: &CompletionRequest,
+        tools: Option<&ToolsPayload>,
+    ) -> Result<CompletionResponse, LlmError> {
+        let mut calls = self.call_count.lock().expect("call count lock");
+        *calls += 1;
+        if *calls == 1 {
+            *self.first_tools_was_some.lock().expect("first tools lock") = Some(tools.is_some());
+            Ok(CompletionResponse {
+                id: "id-first".to_string(),
+                model: "test-model".to_string(),
+                content: "".to_string(),
+                tool_calls: vec![crate::kernel::provider::ToolCall {
+                    id: "call-1".to_string(),
+                    name: "demo_tool".to_string(),
+                    arguments: serde_json::json!({"input":"ping"}),
+                }],
+                stop_reason: StopReason::ToolUse,
+                usage: TokenUsage {
+                    prompt_tokens: 7,
+                    completion_tokens: 3,
+                },
+            })
+        } else {
+            *self
+                .second_tools_was_some
+                .lock()
+                .expect("second tools lock") = Some(tools.is_some());
+            Ok(CompletionResponse {
+                id: "id-second".to_string(),
+                model: "test-model".to_string(),
+                content: "final after tool".to_string(),
+                tool_calls: Vec::new(),
+                stop_reason: StopReason::Stop,
+                usage: TokenUsage {
+                    prompt_tokens: 11,
+                    completion_tokens: 5,
+                },
+            })
+        }
     }
 
     async fn stream(
@@ -379,7 +469,11 @@ fn kernel_no_memory(
         driver,
         policy,
         tools,
-        runtime_context("gpt-4.1-mini", PathBuf::from("/tmp/pairing.toml"), "pairing"),
+        runtime_context(
+            "gpt-4.1-mini",
+            PathBuf::from("/tmp/pairing.toml"),
+            "pairing",
+        ),
     )
 }
 
@@ -425,7 +519,11 @@ fn kernel_with_memory(
         security_policy: policy,
         tool_registry: tools,
         memory_store: Some(memory_store),
-        runtime: runtime_context("gpt-4.1-mini", PathBuf::from("/tmp/pairing.toml"), "pairing"),
+        runtime: runtime_context(
+            "gpt-4.1-mini",
+            PathBuf::from("/tmp/pairing.toml"),
+            "pairing",
+        ),
     }
 }
 
@@ -508,6 +606,33 @@ fn read_control_commands_reader_error_returns_false() {
 }
 
 #[test]
+fn log_writer_loop_writes_lines_with_newlines() {
+    let (log_tx, log_rx) = mpsc::channel::<String>();
+    log_tx.send("line-1".to_string()).expect("send line1");
+    log_tx.send("line-2".to_string()).expect("send line2");
+    drop(log_tx);
+
+    let mut out = Vec::<u8>::new();
+    log_writer_loop(log_rx, &mut out);
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert_eq!(rendered, "line-1\nline-2\n");
+}
+
+#[test]
+fn stdin_reader_loop_forwards_commands_and_signals_shutdown() {
+    let input = "one\ntwo\n";
+    let reader = Cursor::new(input.as_bytes());
+    let (control_tx, mut control_rx) = tokio::sync::mpsc::channel::<String>(8);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
+
+    stdin_reader_loop(reader, control_tx, shutdown_tx);
+
+    assert_eq!(control_rx.blocking_recv().as_deref(), Some("one"));
+    assert_eq!(control_rx.blocking_recv().as_deref(), Some("two"));
+    assert!(shutdown_rx.blocking_recv().is_some());
+}
+
+#[test]
 fn now_epoch_secs_delegates_to_conversation_time_source() {
     let now = now_epoch_secs();
     let delegated = crate::kernel::conversation::now_epoch_secs();
@@ -543,15 +668,16 @@ async fn await_control_task_returns_false_on_abort_or_panic() {
 
 #[test]
 fn default_executor_spawn_log_writer_returns_joinable_thread_in_tests() {
-    let executor = DefaultGatewayCoreExecutor;
-    let (_tx, rx) = mpsc::channel::<String>();
+    let executor = DefaultGatewayCoreExecutor::default();
+    let (tx, rx) = mpsc::channel::<String>();
     let handle = executor.spawn_log_writer(rx);
+    drop(tx);
     assert!(join_runtime_thread(handle));
 }
 
 #[test]
 fn default_executor_spawn_stdin_reader_returns_joinable_thread_in_tests() {
-    let executor = DefaultGatewayCoreExecutor;
+    let executor = DefaultGatewayCoreExecutor::default();
     let (control_tx, _control_rx) = tokio::sync::mpsc::channel::<String>(1);
     let (shutdown_tx, _shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
     let handle = executor.spawn_stdin_reader(control_tx, shutdown_tx);
@@ -559,16 +685,7 @@ fn default_executor_spawn_stdin_reader_returns_joinable_thread_in_tests() {
 }
 
 #[tokio::test]
-async fn default_executor_run_telegram_adapter_returns_immediately_in_tests() {
-    let _guard = TempEnvGuard::enter("default-executor-adapter", Some("test-key"));
-    let config_path = crate::app::config_files::default_config_path().expect("config path");
-    let secrets_path = crate::app::config_files::default_secrets_path().expect("secrets path");
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent).expect("mkdir best-claw");
-    }
-    write_gateway_config(&config_path);
-    write_gateway_secrets(&secrets_path, "test-bot-token");
-
+async fn default_executor_run_telegram_adapter_uses_injected_runner() {
     let (log_tx, _log_rx) = mpsc::channel::<String>();
     let (_shutdown_tx, shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
     let adapter = super::super::telegram_adapter::TelegramGatewayAdapter::new(
@@ -582,7 +699,7 @@ async fn default_executor_run_telegram_adapter_returns_immediately_in_tests() {
         Arc::new(EmptyTools),
     )));
 
-    let executor = DefaultGatewayCoreExecutor;
+    let executor = DefaultGatewayCoreExecutor::new(Arc::new(TestAdapterRunner));
     executor.run_telegram_adapter(adapter, kernel_state).await;
 }
 
@@ -759,11 +876,16 @@ fn skill_tool_registry_maps_skill_descriptors() {
     let payload = registry.tools_for_message(1, "1", "chat", "hi");
     assert_eq!(payload.tools.len(), 1);
     assert_eq!(payload.tools[0].name, "skill_calendar_sync");
-    assert!(payload.tools[0]
-        .description
-        .contains("Run skill calendar-sync (version 1, source profile/skills/calendar-sync.md)."));
+    assert!(
+        payload.tools[0].description.contains(
+            "Run skill calendar-sync (version 1, source profile/skills/calendar-sync.md)."
+        )
+    );
     assert_eq!(payload.tools[0].parameters["type"], "object");
-    assert_eq!(payload.tools[0].parameters["required"], serde_json::json!(["input"]));
+    assert_eq!(
+        payload.tools[0].parameters["required"],
+        serde_json::json!(["input"])
+    );
 }
 
 #[test]
@@ -773,9 +895,91 @@ fn skill_tool_registry_empty_is_empty_payload() {
     assert!(payload.is_empty());
 }
 
+#[test]
+fn build_gateway_completion_request_builds_expected_messages() {
+    let (request, turn_input) = crate::kernel::conversation::build_gateway_completion_request(
+        "gpt-4.1-mini",
+        "system prompt",
+        42,
+        "chat-1",
+        "pairing",
+        "hello history",
+    );
+
+    assert_eq!(request.model, "gpt-4.1-mini");
+    assert_eq!(request.messages.len(), 3);
+    assert_eq!(request.messages[0].text(), "system prompt");
+    assert_eq!(request.messages[1].role, crate::kernel::Role::System);
+    let time_prompt = request.messages[1].text();
+    assert!(time_prompt.starts_with("Current time: "));
+    assert!(time_prompt.contains("UTC"));
+    assert!(time_prompt.contains("Local ("));
+    assert_eq!(request.messages[2].role, crate::kernel::Role::User);
+    assert_eq!(request.messages[2].text(), turn_input);
+    assert_eq!(request.max_tokens, Some(4096));
+    assert_eq!(request.temperature, Some(0.7));
+    assert!(!request.stream);
+}
+
+#[test]
+fn static_system_prompt_returns_original_text() {
+    let prompt = crate::kernel::conversation::StaticSystemPrompt::new("fixed prompt".to_string());
+    assert_eq!(prompt.system_prompt(), "fixed prompt");
+}
+
+#[test]
+fn skill_tool_registry_execute_skill_call_success_and_unknown_tool() {
+    let skill_path = unique_temp_path("skill-registry-body");
+    fs::write(&skill_path, "# skill body\nrun this").expect("write skill body");
+
+    let skills = vec![SkillDescriptor {
+        name: "calendar-sync".to_string(),
+        version: "1".to_string(),
+        source: skill_path.to_string_lossy().to_string(),
+    }];
+
+    let registry = SkillToolRegistry::from_skills(&skills);
+
+    let known_result: serde_json::Value = serde_json::from_str(&registry.execute_skill_call(
+        "skill_calendar_sync",
+        &serde_json::json!({ "input": "ping" }),
+    ))
+    .expect("known call json");
+
+    assert_eq!(known_result["ok"], true);
+    assert_eq!(known_result["skill"]["name"], "calendar-sync");
+    assert_eq!(known_result["input"], "ping");
+    assert_eq!(known_result["content_markdown"], "# skill body\nrun this");
+
+    let unknown_result: serde_json::Value =
+        serde_json::from_str(&registry.execute_skill_call("skill_missing", &serde_json::json!({})))
+            .expect("unknown call json");
+    assert_eq!(unknown_result["ok"], false);
+    assert!(
+        unknown_result["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("unknown skill tool 'skill_missing'")
+    );
+
+    let _ = fs::remove_file(skill_path);
+}
+
+#[test]
+fn skill_tool_registry_as_any_supports_downcast() {
+    let registry = SkillToolRegistry::from_skills(&[]);
+    let as_trait: &dyn ToolRegistryPort = &registry;
+    let any = as_trait.as_any();
+    assert!(any.downcast_ref::<SkillToolRegistry>().is_some());
+}
+
 #[tokio::test]
 async fn default_control_handler_model_set_updates_kernel_and_logs() {
-    let runtime = runtime_context("gpt-4.1-mini", unique_temp_path("handler-model-set"), "pairing");
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        unique_temp_path("handler-model-set"),
+        "pairing",
+    );
     let handler = DefaultGatewayControlHandler::new(runtime.clone());
     let logs = GatewayControlPort::handle_control_command(&handler, "model set gpt-5").await;
     assert_eq!(runtime.model_config.current_model(), "gpt-5");
@@ -784,7 +988,11 @@ async fn default_control_handler_model_set_updates_kernel_and_logs() {
 
 #[tokio::test]
 async fn default_control_handler_unknown_keeps_model_and_returns_unknown_log() {
-    let runtime = runtime_context("gpt-4.1-mini", unique_temp_path("handler-unknown"), "pairing");
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        unique_temp_path("handler-unknown"),
+        "pairing",
+    );
     let handler = DefaultGatewayControlHandler::new(runtime.clone());
     let logs = GatewayControlPort::handle_control_command(&handler, "wat").await;
     assert_eq!(runtime.model_config.current_model(), "gpt-4.1-mini");
@@ -792,8 +1000,23 @@ async fn default_control_handler_unknown_keeps_model_and_returns_unknown_log() {
 }
 
 #[tokio::test]
+async fn handle_control_command_core_unknown_returns_unknown_log() {
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        unique_temp_path("handler-core-unknown"),
+        "pairing",
+    );
+    let logs = handle_control_command_core(&runtime, "wat").await;
+    assert_eq!(logs, vec![format_unknown_control_command("wat")]);
+}
+
+#[tokio::test]
 async fn default_control_handler_status_returns_status_log() {
-    let runtime = runtime_context("gpt-4.1-mini", unique_temp_path("handler-status"), "pairing");
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        unique_temp_path("handler-status"),
+        "pairing",
+    );
     let handler = DefaultGatewayControlHandler::new(runtime);
     let logs = GatewayControlPort::handle_control_command(&handler, "status").await;
     assert_eq!(
@@ -842,7 +1065,11 @@ async fn default_control_handler_pairing_approve_returns_message() {
 #[tokio::test]
 async fn default_control_handler_auth_login_returns_failure_path_without_config() {
     let _guard = TempEnvGuard::enter("handler-auth-login-no-config", Some("test-key"));
-    let runtime = runtime_context("gpt-4.1-mini", unique_temp_path("handler-pairing-auth"), "pairing");
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        unique_temp_path("handler-pairing-auth"),
+        "pairing",
+    );
     let handler = DefaultGatewayControlHandler::new(runtime);
     let logs = GatewayControlPort::handle_control_command(&handler, "auth").await;
     assert!(!logs.is_empty());
@@ -908,7 +1135,13 @@ async fn conversation_kernel_handles_pairing_list_control() {
     );
     let result = kernel.handle_turn(turn("pairing list")).await;
     assert!(!result.blocked);
-    assert!(result.reply.as_deref().unwrap_or_default().contains("No pending telegram pairing requests"));
+    assert!(
+        result
+            .reply
+            .as_deref()
+            .unwrap_or_default()
+            .contains("No pending telegram pairing requests")
+    );
 }
 
 #[tokio::test]
@@ -949,10 +1182,12 @@ async fn conversation_kernel_llm_success_without_tools() {
     assert_eq!(result.reply.as_deref(), Some("ok reply"));
     assert_eq!(*tools_was_some.lock().expect("tools lock"), Some(false));
     assert!(result.logs.iter().any(|l| l.contains("incoming from 42")));
-    assert!(result
-        .logs
-        .iter()
-        .any(|l| l.starts_with("model request finished in ")));
+    assert!(
+        result
+            .logs
+            .iter()
+            .any(|l| l.starts_with("model request finished in "))
+    );
 }
 
 #[tokio::test]
@@ -964,14 +1199,36 @@ async fn conversation_kernel_llm_success_with_tools() {
         completion_tokens: 1,
         tools_was_some: Arc::clone(&tools_was_some),
     };
-    let mut kernel = kernel_no_memory(
-        Arc::new(driver),
-        Arc::new(AllowPolicy),
-        Arc::new(OneTool),
-    );
+    let mut kernel = kernel_no_memory(Arc::new(driver), Arc::new(AllowPolicy), Arc::new(OneTool));
     let result = kernel.handle_turn(turn("hello")).await;
     assert_eq!(result.reply.as_deref(), Some("with tool"));
     assert_eq!(*tools_was_some.lock().expect("tools lock"), Some(true));
+}
+
+#[tokio::test]
+async fn conversation_kernel_tool_loop_single_iteration_disables_tools_on_second_call() {
+    let first_tools_was_some = Arc::new(std::sync::Mutex::new(None));
+    let second_tools_was_some = Arc::new(std::sync::Mutex::new(None));
+    let call_count = Arc::new(std::sync::Mutex::new(0_u32));
+    let driver = ToolLoopDriver {
+        first_tools_was_some: Arc::clone(&first_tools_was_some),
+        second_tools_was_some: Arc::clone(&second_tools_was_some),
+        call_count: Arc::clone(&call_count),
+    };
+
+    let mut kernel = kernel_no_memory(Arc::new(driver), Arc::new(AllowPolicy), Arc::new(OneTool));
+    let result = kernel.handle_turn(turn("hello with tool loop")).await;
+
+    assert_eq!(result.reply.as_deref(), Some("final after tool"));
+    assert_eq!(*call_count.lock().expect("call count"), 2);
+    assert_eq!(
+        *first_tools_was_some.lock().expect("first tools lock"),
+        Some(true)
+    );
+    assert_eq!(
+        *second_tools_was_some.lock().expect("second tools lock"),
+        Some(false)
+    );
 }
 
 #[tokio::test]
@@ -1113,7 +1370,9 @@ async fn conversation_kernel_llm_with_memory_compaction_failure_sets_notice() {
     assert_eq!(result.reply.as_deref(), Some("ok reply"));
     assert_eq!(
         result.compaction_notice.as_deref(),
-        Some("memory compaction failed this turn. I will retry automatically on your next message.")
+        Some(
+            "memory compaction failed this turn. I will retry automatically on your next message."
+        )
     );
     assert!(
         result
@@ -1183,10 +1442,7 @@ async fn default_control_handler_pairing_approve_success_with_real_file() {
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent).expect("mkdir best-claw");
     }
-    write_gateway_config_with_pairing_path(
-        &config_path,
-        pairing_path.to_string_lossy().as_ref(),
-    );
+    write_gateway_config_with_pairing_path(&config_path, pairing_path.to_string_lossy().as_ref());
     write_gateway_secrets(&secrets_path, "test-bot-token");
     fs::write(
         &pairing_path,
@@ -1197,7 +1453,10 @@ async fn default_control_handler_pairing_approve_success_with_real_file() {
     let runtime = runtime_context("gpt-4.1-mini", pairing_path, "pairing");
     let handler = DefaultGatewayControlHandler::new(runtime);
     let logs = GatewayControlPort::handle_control_command(&handler, "pairing approve ABC123").await;
-    assert_eq!(logs, vec!["Approved telegram sender 42 for code ABC123".to_string()]);
+    assert_eq!(
+        logs,
+        vec!["Approved telegram sender 42 for code ABC123".to_string()]
+    );
 }
 
 #[tokio::test]
@@ -1398,23 +1657,24 @@ async fn run_gateway_core_with_executor_logs_memory_disabled_when_db_path_is_dir
     assert_eq!(message, "gateway stopped");
 
     let captured = logs.lock().expect("logs lock");
-    assert!(captured.iter().any(|line| line.starts_with("memory disabled:")));
+    assert!(
+        captured
+            .iter()
+            .any(|line| line.starts_with("memory disabled:"))
+    );
 }
 
 #[tokio::test]
 async fn run_gateway_core_uses_default_executor_in_tests() {
     let _guard = TempEnvGuard::enter("core-default-executor", Some("test-key"));
-    let config_path = crate::app::config_files::default_config_path().expect("config path");
-    let secrets_path = crate::app::config_files::default_secrets_path().expect("secrets path");
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent).expect("mkdir best-claw");
-    }
-    write_gateway_config(&config_path);
-    write_gateway_secrets(&secrets_path, "test-bot-token");
-
     let (code, message) = run_gateway_core().await;
-    assert_eq!(code, 0);
-    assert_eq!(message, "gateway stopped");
+    assert_eq!(code, 2);
+    assert!(message.contains("config.toml"));
+}
+
+#[tokio::test]
+async fn default_executor_default_constructor_is_callable() {
+    let _executor = DefaultGatewayCoreExecutor::default();
 }
 
 #[tokio::test]

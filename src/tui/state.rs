@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     process::Command,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use sysinfo::{Pid, ProcessesToUpdate, System, get_current_pid};
@@ -133,16 +133,7 @@ impl AppState {
         }
     }
 
-    pub fn maybe_refresh_resources(&mut self) {
-        let should_refresh = self
-            .last_resource_update
-            .map(|last| last.elapsed() >= Duration::from_secs(2))
-            .unwrap_or(true);
-
-        if !should_refresh {
-            return;
-        }
-
+    pub fn refresh_resources(&mut self) {
         self.sys
             .refresh_processes(ProcessesToUpdate::Some(&[self.pid]), true);
         if let Some(process) = self.sys.process(self.pid) {
@@ -296,7 +287,10 @@ mod tests {
         }
         assert_eq!(state.logs.len(), LOG_CAPACITY);
         assert_eq!(state.logs.front().unwrap().message, "msg-5");
-        assert_eq!(state.logs.back().unwrap().message, format!("msg-{}", LOG_CAPACITY + 4));
+        assert_eq!(
+            state.logs.back().unwrap().message,
+            format!("msg-{}", LOG_CAPACITY + 4)
+        );
     }
 
     #[test]
@@ -314,69 +308,83 @@ mod tests {
 
     #[test]
     fn resource_summary_uses_values_when_present() {
-        let mut state = AppState::default();
-        state.cpu_percent = Some(12.34);
-        state.memory_mb = Some(512);
+        let state = AppState {
+            cpu_percent: Some(12.34),
+            memory_mb: Some(512),
+            ..AppState::default()
+        };
         assert_eq!(state.resource_summary(), "cpu=12.3% memory=512 MB");
     }
 
     #[test]
     fn current_model_prefers_latest_model_switched_line() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([
-            entry("00:00:01", "gateway started (provider: test, model: gpt-4o)"),
-            entry("00:00:02", "model switched to claude-3-7-sonnet"),
-        ]);
+        let state = AppState {
+            logs: VecDeque::from([
+                entry(
+                    "00:00:01",
+                    "gateway started (provider: test, model: gpt-4o)",
+                ),
+                entry("00:00:02", "model switched to claude-3-7-sonnet"),
+            ]),
+            ..AppState::default()
+        };
         assert_eq!(state.current_model(), "claude-3-7-sonnet");
     }
 
     #[test]
     fn current_model_parses_gateway_started_line() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([entry(
-            "00:00:01",
-            "gateway started (provider: openai, model: gpt-4o-mini)",
-        )]);
+        let state = AppState {
+            logs: VecDeque::from([entry(
+                "00:00:01",
+                "gateway started (provider: openai, model: gpt-4o-mini)",
+            )]),
+            ..AppState::default()
+        };
         assert_eq!(state.current_model(), "gpt-4o-mini");
     }
 
     #[test]
     fn current_model_trims_gateway_started_model_suffix() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([entry(
-            "00:00:01",
-            "gateway started (provider: openai, model: gpt-4o-mini   )",
-        )]);
+        let state = AppState {
+            logs: VecDeque::from([entry(
+                "00:00:01",
+                "gateway started (provider: openai, model: gpt-4o-mini   )",
+            )]),
+            ..AppState::default()
+        };
         assert_eq!(state.current_model(), "gpt-4o-mini");
     }
 
     #[test]
     fn current_model_ignores_gateway_started_without_model_segment() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([entry(
-            "00:00:01",
-            "gateway started (provider: openai)",
-        )]);
+        let state = AppState {
+            logs: VecDeque::from([entry("00:00:01", "gateway started (provider: openai)")]),
+            ..AppState::default()
+        };
         assert_eq!(state.current_model(), "unknown");
     }
 
     #[test]
     fn current_model_falls_back_to_unknown() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([entry("00:00:01", "unrelated log line")]);
+        let state = AppState {
+            logs: VecDeque::from([entry("00:00:01", "unrelated log line")]),
+            ..AppState::default()
+        };
         assert_eq!(state.current_model(), "unknown");
     }
 
     #[test]
     fn pairing_lines_filters_and_tails() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([
-            entry("00:00:01", "noise"),
-            entry("00:00:02", "pairing started"),
-            entry("00:00:03", "code=123456"),
-            entry("00:00:04", "Approved telegram sender 42"),
-            entry("00:00:05", "pairing done"),
-        ]);
+        let state = AppState {
+            logs: VecDeque::from([
+                entry("00:00:01", "noise"),
+                entry("00:00:02", "pairing started"),
+                entry("00:00:03", "code=123456"),
+                entry("00:00:04", "Approved telegram sender 42"),
+                entry("00:00:05", "pairing done"),
+            ]),
+            ..AppState::default()
+        };
         let lines = state.pairing_lines(2);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "[00:00:04] Approved telegram sender 42");
@@ -385,13 +393,15 @@ mod tests {
 
     #[test]
     fn traffic_lines_filters_and_tails() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([
-            entry("00:00:01", "incoming from alice"),
-            entry("00:00:02", "ignored"),
-            entry("00:00:03", "reply to alice"),
-            entry("00:00:04", "incoming from bob"),
-        ]);
+        let state = AppState {
+            logs: VecDeque::from([
+                entry("00:00:01", "incoming from alice"),
+                entry("00:00:02", "ignored"),
+                entry("00:00:03", "reply to alice"),
+                entry("00:00:04", "incoming from bob"),
+            ]),
+            ..AppState::default()
+        };
         let lines = state.traffic_lines(2);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "[00:00:03] reply to alice");
@@ -400,22 +410,26 @@ mod tests {
 
     #[test]
     fn latest_event_lines_returns_tail() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([
-            entry("00:00:01", "a"),
-            entry("00:00:02", "b"),
-            entry("00:00:03", "c"),
-        ]);
+        let state = AppState {
+            logs: VecDeque::from([
+                entry("00:00:01", "a"),
+                entry("00:00:02", "b"),
+                entry("00:00:03", "c"),
+            ]),
+            ..AppState::default()
+        };
         let lines = state.latest_event_lines(2);
         assert_eq!(lines, vec!["[00:00:02] b", "[00:00:03] c"]);
     }
 
     #[test]
     fn render_text_in_normal_mode_hides_command_prompt() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([entry("00:00:01", "hello")]);
-        state.input_mode = InputMode::Normal;
-        state.input_buffer = "pairing list".to_string();
+        let state = AppState {
+            logs: VecDeque::from([entry("00:00:01", "hello")]),
+            input_mode: InputMode::Normal,
+            input_buffer: "pairing list".to_string(),
+            ..AppState::default()
+        };
         let text = state.render_text();
         assert!(text.contains("best-claw\n"));
         assert!(text.contains("status: ready\n"));
@@ -425,51 +439,30 @@ mod tests {
 
     #[test]
     fn render_text_in_command_mode_shows_prompt_and_buffer() {
-        let mut state = AppState::default();
-        state.logs = VecDeque::from([entry("00:00:01", "hello")]);
-        state.input_mode = InputMode::Command;
-        state.input_buffer = "model set x".to_string();
+        let state = AppState {
+            logs: VecDeque::from([entry("00:00:01", "hello")]),
+            input_mode: InputMode::Command,
+            input_buffer: "model set x".to_string(),
+            ..AppState::default()
+        };
         let text = state.render_text();
         assert!(text.contains("\ncmd> model set x"));
     }
 
     #[test]
-    fn maybe_refresh_resources_returns_early_when_interval_not_elapsed() {
-        let mut state = AppState::default();
-        state.cpu_percent = Some(99.0);
-        state.memory_mb = Some(123);
-        let marker = Instant::now();
-        state.last_resource_update = Some(marker);
+    fn refresh_resources_updates_timestamp_and_values() {
+        let mut state = AppState {
+            cpu_percent: None,
+            memory_mb: None,
+            last_resource_update: None,
+            ..AppState::default()
+        };
 
-        state.maybe_refresh_resources();
-
-        assert_eq!(state.cpu_percent, Some(99.0));
-        assert_eq!(state.memory_mb, Some(123));
-        assert_eq!(state.last_resource_update, Some(marker));
-    }
-
-    #[test]
-    fn maybe_refresh_resources_refreshes_when_no_previous_timestamp() {
-        let mut state = AppState::default();
-        state.last_resource_update = None;
-
-        state.maybe_refresh_resources();
+        state.refresh_resources();
 
         assert!(state.last_resource_update.is_some());
-    }
-
-    #[test]
-    fn maybe_refresh_resources_refreshes_when_interval_elapsed() {
-        let mut state = AppState::default();
-        state.cpu_percent = None;
-        state.memory_mb = None;
-        let old = Instant::now() - Duration::from_secs(3);
-        state.last_resource_update = Some(old);
-
-        state.maybe_refresh_resources();
-
-        let updated = state.last_resource_update.expect("missing refresh timestamp");
-        assert!(updated >= old);
+        assert!(state.cpu_percent.is_some());
+        assert!(state.memory_mb.is_some());
     }
 
     #[cfg(target_os = "macos")]

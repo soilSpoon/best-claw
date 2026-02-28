@@ -732,7 +732,10 @@ mod tests {
         let driver = OpenAiDriver::new("test-key", base_url);
         let request = test_request(vec![Message::user("hi")]);
 
-        let result = driver.complete(&request, None).await.expect("completion success");
+        let result = driver
+            .complete(&request, None)
+            .await
+            .expect("completion success");
         handle.join().expect("join test server");
 
         assert_eq!(result.id, "c1");

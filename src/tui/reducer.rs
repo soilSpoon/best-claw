@@ -42,10 +42,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> (bool, Vec<Effect>) {
             state.append_log(line);
             (true, Vec::new())
         }
-        Action::Tick => {
-            state.maybe_refresh_resources();
+        Action::RefreshResources => {
+            state.refresh_resources();
             (true, Vec::new())
         }
+        Action::Tick => (true, Vec::new()),
         Action::Noop => (true, Vec::new()),
     }
 }
@@ -60,23 +61,30 @@ mod tests {
 
     #[test]
     fn submit_command_emits_effect_and_resets_mode() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
-        state.input_buffer = "pairing list".to_string();
+        let mut state = AppState {
+            input_mode: InputMode::Command,
+            input_buffer: "pairing list".to_string(),
+            ..AppState::default()
+        };
 
         let (running, effects) = reduce(&mut state, Action::SubmitCommand);
 
         assert!(running);
         assert_eq!(state.input_mode, InputMode::Normal);
         assert!(state.input_buffer.is_empty());
-        assert_eq!(effects, vec![Effect::SendControl("pairing list".to_string())]);
+        assert_eq!(
+            effects,
+            vec![Effect::SendControl("pairing list".to_string())]
+        );
     }
 
     #[test]
     fn submit_empty_command_emits_no_effect() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
-        state.input_buffer = "   ".to_string();
+        let mut state = AppState {
+            input_mode: InputMode::Command,
+            input_buffer: "   ".to_string(),
+            ..AppState::default()
+        };
 
         let (running, effects) = reduce(&mut state, Action::SubmitCommand);
 
@@ -95,8 +103,10 @@ mod tests {
 
     #[test]
     fn rotate_focus_moves_to_next_pane() {
-        let mut state = AppState::default();
-        state.focus = FocusPane::Traffic;
+        let mut state = AppState {
+            focus: FocusPane::Traffic,
+            ..AppState::default()
+        };
 
         let (running, effects) = reduce(&mut state, Action::RotateFocus);
 
@@ -107,8 +117,10 @@ mod tests {
 
     #[test]
     fn enter_command_mode_sets_mode_and_clears_buffer() {
-        let mut state = AppState::default();
-        state.input_buffer = "abc".to_string();
+        let mut state = AppState {
+            input_buffer: "abc".to_string(),
+            ..AppState::default()
+        };
 
         let (running, effects) = reduce(&mut state, Action::EnterCommandMode);
 
@@ -120,9 +132,11 @@ mod tests {
 
     #[test]
     fn cancel_command_mode_sets_normal_and_clears_buffer() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
-        state.input_buffer = "abc".to_string();
+        let mut state = AppState {
+            input_mode: InputMode::Command,
+            input_buffer: "abc".to_string(),
+            ..AppState::default()
+        };
 
         let (running, effects) = reduce(&mut state, Action::CancelCommandMode);
 
@@ -134,8 +148,10 @@ mod tests {
 
     #[test]
     fn input_char_appends_to_buffer() {
-        let mut state = AppState::default();
-        state.input_buffer = "ab".to_string();
+        let mut state = AppState {
+            input_buffer: "ab".to_string(),
+            ..AppState::default()
+        };
 
         let (running, effects) = reduce(&mut state, Action::InputChar('c'));
 
@@ -146,8 +162,10 @@ mod tests {
 
     #[test]
     fn delete_char_removes_last_char() {
-        let mut state = AppState::default();
-        state.input_buffer = "abc".to_string();
+        let mut state = AppState {
+            input_buffer: "abc".to_string(),
+            ..AppState::default()
+        };
 
         let (running, effects) = reduce(&mut state, Action::DeleteChar);
 
@@ -177,19 +195,37 @@ mod tests {
         assert!(running);
         assert!(effects.is_empty());
         assert_eq!(state.logs.len(), before + 1);
-        assert_eq!(state.logs.back().map(|line| line.message.as_str()), Some("hello"));
+        assert_eq!(
+            state.logs.back().map(|line| line.message.as_str()),
+            Some("hello")
+        );
     }
 
     #[test]
-    fn tick_refreshes_resources() {
+    fn refresh_resources_updates_timestamp() {
+        let mut state = AppState {
+            last_resource_update: None,
+            ..AppState::default()
+        };
+
+        let (running, effects) = reduce(&mut state, Action::RefreshResources);
+
+        assert!(running);
+        assert!(effects.is_empty());
+        assert!(state.last_resource_update.is_some());
+    }
+
+    #[test]
+    fn tick_is_noop_for_resources() {
         let mut state = AppState::default();
-        state.last_resource_update = None;
+        let marker = std::time::Instant::now();
+        state.last_resource_update = Some(marker);
 
         let (running, effects) = reduce(&mut state, Action::Tick);
 
         assert!(running);
         assert!(effects.is_empty());
-        assert!(state.last_resource_update.is_some());
+        assert_eq!(state.last_resource_update, Some(marker));
     }
 
     #[test]

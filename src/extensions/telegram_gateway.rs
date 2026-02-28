@@ -49,6 +49,32 @@ pub(crate) fn parse_gateway_control_command(text: &str) -> Option<GatewayControl
     None
 }
 
+#[async_trait]
+impl ExtensionHandler for TelegramGatewayExtension {
+    fn handles(&self, command: &Command) -> bool {
+        matches!(command, Command::Gateway | Command::GatewayCore)
+    }
+
+    async fn handle(
+        &self,
+        command: Command,
+        event_bus: &EventBus,
+        _state: &tokio::sync::Mutex<AppState>,
+    ) -> CommandOutput {
+        event_bus.emit(Event::GatewayStarted);
+        let result = match command {
+            Command::Gateway => app::run_gateway_command().await,
+            Command::GatewayCore => app::run_gateway_core_command().await,
+            _ => (
+                1,
+                "unsupported command for telegram gateway extension".to_string(),
+            ),
+        };
+        event_bus.emit(Event::GatewayStopped);
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -147,7 +173,8 @@ mod tests {
             }));
 
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
-            let (code, output) = runtime.block_on(extension.handle(Command::GatewayCore, &event_bus, &state));
+            let (code, output) =
+                runtime.block_on(extension.handle(Command::GatewayCore, &event_bus, &state));
 
             assert_eq!(code, 2);
             assert!(output.contains("config.toml"));
@@ -156,28 +183,5 @@ mod tests {
                 vec![Event::GatewayStarted, Event::GatewayStopped]
             );
         });
-    }
-}
-
-#[async_trait]
-impl ExtensionHandler for TelegramGatewayExtension {
-    fn handles(&self, command: &Command) -> bool {
-        matches!(command, Command::Gateway | Command::GatewayCore)
-    }
-
-    async fn handle(
-        &self,
-        command: Command,
-        event_bus: &EventBus,
-        _state: &tokio::sync::Mutex<AppState>,
-    ) -> CommandOutput {
-        event_bus.emit(Event::GatewayStarted);
-        let result = match command {
-            Command::Gateway => app::run_gateway_command().await,
-            Command::GatewayCore => app::run_gateway_core_command().await,
-            _ => (1, "unsupported command for telegram gateway extension".to_string()),
-        };
-        event_bus.emit(Event::GatewayStopped);
-        result
     }
 }

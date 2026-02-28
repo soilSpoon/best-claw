@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 
 use crate::{
+    app,
     core::{
         commands::Command,
         events::EventBus,
         runtime::{CommandOutput, ExtensionHandler},
         state::AppState,
     },
-    app,
 };
 
 pub struct AuthExtension;
@@ -48,10 +48,11 @@ mod tests {
         let event_bus = EventBus::new();
         let state = tokio::sync::Mutex::new(AppState::default());
 
-        let result = extension
-            .handle(Command::Onboard, &event_bus, &state)
-            .await;
+        let result = extension.handle(Command::Onboard, &event_bus, &state).await;
 
-        assert_eq!(result, (1, "unsupported command for auth extension".to_string()));
+        assert_eq!(
+            result,
+            (1, "unsupported command for auth extension".to_string())
+        );
     }
 }

@@ -60,7 +60,9 @@ pub(super) fn run_gateway_pairing_approve(code: &str) -> String {
     message
 }
 
-pub(super) fn load_gateway_skills(profile_dir: &Path) -> Result<Vec<GatewaySkillDescriptor>, String> {
+pub(super) fn load_gateway_skills(
+    profile_dir: &Path,
+) -> Result<Vec<GatewaySkillDescriptor>, String> {
     load_profile_skills(profile_dir)
 }
 

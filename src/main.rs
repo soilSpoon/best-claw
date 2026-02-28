@@ -6,16 +6,25 @@ async fn run_from_args(args: Vec<String>) -> i32 {
     best_claw::app::run(args).await
 }
 
+async fn run_main<GetArgsFn, ExitFn>(get_args_fn: GetArgsFn, exit_fn: ExitFn)
+where
+    GetArgsFn: FnOnce() -> Vec<String>,
+    ExitFn: FnOnce(i32),
+{
+    let exit_code = run_from_args(get_args_fn()).await;
+    exit_fn(exit_code);
+}
+
+#[cfg(not(test))]
 #[tokio::main]
 async fn main() {
-    let args = collect_args();
-    let exit_code = run_from_args(args).await;
-    std::process::exit(exit_code);
+    run_main(collect_args, |code| std::process::exit(code)).await;
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
+        cell::Cell,
         ffi::OsString,
         fs,
         path::PathBuf,
@@ -23,7 +32,7 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use super::{collect_args, run_from_args};
+    use super::{collect_args, run_from_args, run_main};
 
     static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -75,6 +84,19 @@ mod tests {
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
             let code = runtime.block_on(run_from_args(vec!["best-claw".to_string()]));
             assert_eq!(code, 0);
+        });
+    }
+
+    #[test]
+    fn run_main_invokes_exit_fn_with_exit_code() {
+        with_temp_home("run-main-unknown-command", || {
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let exit_code = Cell::new(None);
+            runtime.block_on(run_main(
+                || vec!["best-claw".to_string(), "unknown-subcommand".to_string()],
+                |code| exit_code.set(Some(code)),
+            ));
+            assert_eq!(exit_code.get(), Some(2));
         });
     }
 

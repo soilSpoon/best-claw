@@ -78,6 +78,14 @@ pub struct MemorySkillRecord {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryCompactionParams {
+    pub max_history_messages: usize,
+    pub token_threshold_ratio: f64,
+    pub max_source_chars: usize,
+    pub max_summary_chars: usize,
+}
+
 pub trait MemoryStorePort: Send + Sync {
     fn get_or_create_thread(
         &self,
@@ -121,10 +129,7 @@ pub trait MemoryStorePort: Send + Sync {
         thread_id: &str,
         keep_recent_tokens: u32,
         context_window: u32,
-        max_history_messages: usize,
-        token_threshold_ratio: f64,
-        max_source_chars: usize,
-        max_summary_chars: usize,
+        params: MemoryCompactionParams,
         summarizer: &mut dyn FnMut(&str) -> Result<String, String>,
     ) -> Result<bool, String>;
 
@@ -179,6 +184,8 @@ pub trait ToolRegistryPort: Send + Sync {
         chat_id: &str,
         text: &str,
     ) -> ToolsPayload;
+
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 
 #[cfg(test)]
@@ -327,10 +334,7 @@ mod tests {
             _thread_id: &str,
             _keep_recent_tokens: u32,
             _context_window: u32,
-            _max_history_messages: usize,
-            _token_threshold_ratio: f64,
-            _max_source_chars: usize,
-            _max_summary_chars: usize,
+            _params: MemoryCompactionParams,
             summarizer: &mut dyn FnMut(&str) -> Result<String, String>,
         ) -> Result<bool, String> {
             let _ = summarizer("source")?;
@@ -395,6 +399,10 @@ mod tests {
                 format!("{sender_id}:{sender_text_id}:{chat_id}:{text}"),
                 serde_json::json!({"type":"object","properties":{}}),
             )])
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
         }
     }
 
@@ -486,10 +494,12 @@ mod tests {
                 &thread_id,
                 100,
                 4096,
-                20,
-                0.8,
-                3000,
-                800,
+                MemoryCompactionParams {
+                    max_history_messages: 20,
+                    token_threshold_ratio: 0.8,
+                    max_source_chars: 3000,
+                    max_summary_chars: 800,
+                },
                 &mut |source| {
                     compact_calls += 1;
                     Ok(format!("summary:{source}"))

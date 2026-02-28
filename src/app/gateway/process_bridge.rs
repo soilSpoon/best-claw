@@ -52,7 +52,10 @@ impl GatewayCoreExecutor for InProcessGatewayExecutor {
         shutdown_tx: tokio::sync::mpsc::Sender<()>,
     ) -> thread::JoinHandle<()> {
         let mut receiver = {
-            let mut guard = self.tui_control_rx.lock().expect("control rx mutex poisoned");
+            let mut guard = self
+                .tui_control_rx
+                .lock()
+                .expect("control rx mutex poisoned");
             guard.take()
         };
 
@@ -122,7 +125,9 @@ mod tests {
         drop(log_tx);
 
         handle.join().expect("join writer");
-        let got = tui_log_rx.recv_timeout(Duration::from_secs(1)).expect("recv line");
+        let got = tui_log_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("recv line");
         assert_eq!(got, "line-1");
     }
 

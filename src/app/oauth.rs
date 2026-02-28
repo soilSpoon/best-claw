@@ -1,3 +1,7 @@
+#[cfg(not(test))]
+use std::process::Command;
+#[cfg(test)]
+use std::sync::{Mutex, OnceLock};
 use std::{
     fs,
     io::{BufRead, Read, Write},
@@ -5,10 +9,6 @@ use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-#[cfg(not(test))]
-use std::process::Command;
-#[cfg(test)]
-use std::sync::{Mutex, OnceLock};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::{
@@ -295,7 +295,10 @@ fn wait_for_browser_callback(state: &str, timeout: Duration) -> Result<Option<St
     }
 }
 
-fn prompt_manual_code_from_io<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) -> Result<String, String> {
+fn prompt_manual_code_from_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<String, String> {
     write!(writer, "Paste callback URL or code: ")
         .map_err(|err| format!("failed to write prompt: {err}"))?;
     writer
@@ -450,6 +453,77 @@ where
     }
 }
 
+fn resolve_oauth_code<FLog, FWait, FPrompt>(
+    state: &str,
+    allow_manual_input: bool,
+    log: &mut FLog,
+    mut wait_for_callback: FWait,
+    mut prompt_manual: FPrompt,
+) -> Result<String, String>
+where
+    FLog: FnMut(String),
+    FWait: FnMut() -> Result<Option<String>, String>,
+    FPrompt: FnMut() -> Result<String, String>,
+{
+    let mut code = match wait_for_callback() {
+        Ok(Some(value)) => value,
+        Ok(None) => String::new(),
+        Err(err) => {
+            if !allow_manual_input {
+                return Err(err);
+            }
+            log(err);
+            String::new()
+        }
+    };
+
+    if code.is_empty() && allow_manual_input {
+        log(
+            "Callback not received automatically. Paste callback URL or code in terminal."
+                .to_string(),
+        );
+        let input = prompt_manual()?;
+        let (parsed_code, parsed_state) = parse_authorization_input(&input);
+        if parsed_code.is_empty() {
+            return Err("failed to parse authorization code from input".to_string());
+        }
+        if let Some(found_state) = parsed_state
+            && found_state != state
+        {
+            return Err("oauth state mismatch; run login again".to_string());
+        }
+        code = parsed_code;
+    }
+
+    if code.is_empty() {
+        return Err("oauth callback not received; run login again".to_string());
+    }
+
+    Ok(code)
+}
+
+fn build_stored_token(
+    config: &ConfigFile,
+    token_response: TokenResponse,
+    now: u64,
+) -> Result<StoredToken, String> {
+    let access_token = match token_response.access_token {
+        Some(token) if !token.trim().is_empty() => token,
+        _ => return Err("oauth token response missing access_token".to_string()),
+    };
+
+    Ok(StoredToken {
+        version: 1,
+        provider: config.codex.provider.clone(),
+        access_token,
+        refresh_token: token_response.refresh_token,
+        obtained_at_epoch_secs: now,
+        expires_at_epoch_secs: token_response
+            .expires_in
+            .map(|value| now.saturating_add(value)),
+    })
+}
+
 pub(super) async fn run_oauth_login<F>(mut log: F, allow_manual_input: bool) -> (i32, String)
 where
     F: FnMut(String),
@@ -492,69 +566,26 @@ where
     maybe_open_browser(&mut log, &auth_url);
     log("Waiting for callback on http://localhost:1455/auth/callback ...".to_string());
 
-    let mut code = match wait_for_browser_callback(&state, Duration::from_secs(300)) {
-        Ok(Some(value)) => value,
-        Ok(None) => String::new(),
-        Err(err) => {
-            if !allow_manual_input {
-                return (2, err);
-            }
-            log(err);
-            String::new()
-        }
+    let code = match resolve_oauth_code(
+        &state,
+        allow_manual_input,
+        &mut log,
+        || wait_for_browser_callback(&state, Duration::from_secs(300)),
+        prompt_manual_code,
+    ) {
+        Ok(code) => code,
+        Err(err) => return (2, err),
     };
-
-    if code.is_empty() && allow_manual_input {
-        log(
-            "Callback not received automatically. Paste callback URL or code in terminal."
-                .to_string(),
-        );
-        let input = match prompt_manual_code() {
-            Ok(value) => value,
-            Err(err) => return (2, err),
-        };
-        let (parsed_code, parsed_state) = parse_authorization_input(&input);
-        if parsed_code.is_empty() {
-            return (
-                2,
-                "failed to parse authorization code from input".to_string(),
-            );
-        }
-        if let Some(found_state) = parsed_state
-            && found_state != state
-        {
-            return (2, "oauth state mismatch; run login again".to_string());
-        }
-        code = parsed_code;
-    }
-
-    if code.is_empty() {
-        return (
-            2,
-            "oauth callback not received; run login again".to_string(),
-        );
-    }
 
     let token_response = match exchange_token(&code, &verifier).await {
         Ok(value) => value,
         Err(err) => return (2, err),
     };
 
-    let access_token = match token_response.access_token {
-        Some(token) if !token.trim().is_empty() => token,
-        _ => return (2, "oauth token response missing access_token".to_string()),
-    };
-
     let now = now_epoch_secs();
-    let stored = StoredToken {
-        version: 1,
-        provider: config.codex.provider.clone(),
-        access_token,
-        refresh_token: token_response.refresh_token,
-        obtained_at_epoch_secs: now,
-        expires_at_epoch_secs: token_response
-            .expires_in
-            .map(|value| now.saturating_add(value)),
+    let stored = match build_stored_token(&config, token_response, now) {
+        Ok(value) => value,
+        Err(err) => return (2, err),
     };
 
     let encrypted = match encrypt_token(&stored, &secrets.token_store.key_base64) {
@@ -617,7 +648,9 @@ pub(super) async fn run_auth_login() -> (i32, String) {
 }
 
 #[cfg(test)]
-static TEST_AUTH_LOGIN_RESULT: OnceLock<Mutex<Option<(i32, Vec<String>)>>> = OnceLock::new();
+type TestAuthLoginResult = Option<(i32, Vec<String>)>;
+#[cfg(test)]
+static TEST_AUTH_LOGIN_RESULT: OnceLock<Mutex<TestAuthLoginResult>> = OnceLock::new();
 
 #[cfg(test)]
 pub(super) fn set_test_auth_login_result_for_tui(result: Option<(i32, Vec<String>)>) {
@@ -812,7 +845,11 @@ mod tests {
     fn generate_state_is_lower_hex_32_chars() {
         let state = generate_state();
         assert_eq!(state.len(), 32);
-        assert!(state.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            state
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
     }
 
     #[test]
@@ -973,7 +1010,8 @@ mod tests {
         let mut reader = std::io::Cursor::new("  code-123  \n");
         let mut writer = Vec::new();
 
-        let value = prompt_manual_code_from_io(&mut reader, &mut writer).expect("prompt should succeed");
+        let value =
+            prompt_manual_code_from_io(&mut reader, &mut writer).expect("prompt should succeed");
 
         assert_eq!(value, "code-123");
         assert_eq!(
@@ -990,7 +1028,8 @@ mod tests {
             fail_on_flush: false,
         };
 
-        let err = prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("write should fail");
+        let err =
+            prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("write should fail");
         assert_eq!(err, "failed to write prompt: write fail");
     }
 
@@ -1002,7 +1041,8 @@ mod tests {
             fail_on_flush: true,
         };
 
-        let err = prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("flush should fail");
+        let err =
+            prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("flush should fail");
         assert_eq!(err, "failed to flush prompt: flush fail");
     }
 
@@ -1011,7 +1051,8 @@ mod tests {
         let mut reader = FailingRead;
         let mut writer = Vec::new();
 
-        let err = prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("read should fail");
+        let err =
+            prompt_manual_code_from_io(&mut reader, &mut writer).expect_err("read should fail");
         assert_eq!(err, "failed to read callback input: read fail");
     }
 
@@ -1252,7 +1293,8 @@ mod tests {
 
     #[test]
     fn handle_callback_http_request_invalid_callback_path_returns_400() {
-        let outcome = handle_callback_http_request("GET % HTTP/1.1\r\nHost: localhost\r\n\r\n", "state-x");
+        let outcome =
+            handle_callback_http_request("GET % HTTP/1.1\r\nHost: localhost\r\n\r\n", "state-x");
         assert_eq!(
             outcome,
             CallbackHttpOutcome {
@@ -1372,6 +1414,139 @@ mod tests {
                 "unexpected message: {message}"
             );
         });
+    }
+
+    #[test]
+    fn build_stored_token_rejects_missing_or_blank_access_token() {
+        let config = test_config("/tmp/oauth.token.enc");
+        let now = now_epoch_secs();
+
+        let missing = build_stored_token(
+            &config,
+            TokenResponse {
+                access_token: None,
+                refresh_token: Some("refresh".to_string()),
+                expires_in: Some(1),
+            },
+            now,
+        )
+        .expect_err("missing access token should fail");
+        assert_eq!(missing, "oauth token response missing access_token");
+
+        let blank = build_stored_token(
+            &config,
+            TokenResponse {
+                access_token: Some("   ".to_string()),
+                refresh_token: None,
+                expires_in: None,
+            },
+            now,
+        )
+        .expect_err("blank access token should fail");
+        assert_eq!(blank, "oauth token response missing access_token");
+    }
+
+    #[test]
+    fn build_stored_token_maps_fields_and_expiry() {
+        let config = test_config("/tmp/oauth.token.enc");
+        let now = now_epoch_secs();
+        let stored = build_stored_token(
+            &config,
+            TokenResponse {
+                access_token: Some("access-1".to_string()),
+                refresh_token: Some("refresh-1".to_string()),
+                expires_in: Some(3600),
+            },
+            now,
+        )
+        .expect("build stored token");
+
+        assert_eq!(stored.version, 1);
+        assert_eq!(stored.provider, "openai");
+        assert_eq!(stored.access_token, "access-1");
+        assert_eq!(stored.refresh_token, Some("refresh-1".to_string()));
+        assert_eq!(stored.obtained_at_epoch_secs, now);
+        assert_eq!(stored.expires_at_epoch_secs, Some(now.saturating_add(3600)));
+    }
+
+    #[test]
+    fn resolve_oauth_code_happy_path_uses_callback_code() {
+        let mut logs = Vec::new();
+        let code = resolve_oauth_code(
+            "state-ok",
+            true,
+            &mut |line| logs.push(line),
+            || Ok(Some("code-from-callback".to_string())),
+            || Ok("manual-unused".to_string()),
+        )
+        .expect("resolve oauth code");
+
+        assert_eq!(code, "code-from-callback");
+        assert!(logs.is_empty());
+    }
+
+    #[test]
+    fn resolve_oauth_code_callback_error_without_manual_input_returns_error() {
+        let mut logs = Vec::new();
+        let err = resolve_oauth_code(
+            "state-a",
+            false,
+            &mut |line| logs.push(line),
+            || Err("callback failed".to_string()),
+            || Ok("manual".to_string()),
+        )
+        .expect_err("should fail without manual input");
+
+        assert_eq!(err, "callback failed");
+        assert!(logs.is_empty());
+    }
+
+    #[test]
+    fn resolve_oauth_code_manual_fallback_and_state_validation_paths() {
+        let mut logs = Vec::new();
+        let code = resolve_oauth_code(
+            "state-b",
+            true,
+            &mut |line| logs.push(line),
+            || Ok(None),
+            || Ok("?code=manual-code&state=state-b".to_string()),
+        )
+        .expect("manual fallback success");
+        assert_eq!(code, "manual-code");
+        assert_eq!(logs.len(), 1);
+
+        let mismatch = resolve_oauth_code(
+            "state-c",
+            true,
+            &mut |_| {},
+            || Ok(None),
+            || Ok("?code=manual-code&state=other".to_string()),
+        )
+        .expect_err("state mismatch should fail");
+        assert_eq!(mismatch, "oauth state mismatch; run login again");
+
+        let parse_fail = resolve_oauth_code(
+            "state-d",
+            true,
+            &mut |_| {},
+            || Ok(None),
+            || Ok("   ".to_string()),
+        )
+        .expect_err("missing code should fail");
+        assert_eq!(parse_fail, "failed to parse authorization code from input");
+    }
+
+    #[test]
+    fn resolve_oauth_code_empty_without_manual_input_returns_callback_missing_error() {
+        let err = resolve_oauth_code(
+            "state-e",
+            false,
+            &mut |_| {},
+            || Ok(None),
+            || Ok("manual".to_string()),
+        )
+        .expect_err("empty callback should fail");
+        assert_eq!(err, "oauth callback not received; run login again");
     }
 
     #[test]

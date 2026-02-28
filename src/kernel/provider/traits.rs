@@ -73,7 +73,9 @@ impl DriverConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::provider::types::{CompletionRequest, CompletionResponse, StopReason, TokenUsage};
+    use crate::kernel::provider::types::{
+        CompletionRequest, CompletionResponse, StopReason, TokenUsage,
+    };
 
     struct DummyDriver;
 

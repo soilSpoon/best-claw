@@ -7,6 +7,7 @@ pub enum Action {
     SubmitCommand,
     InputChar(char),
     DeleteChar,
+    RefreshResources,
     Tick,
     LogLine(String),
     Noop,

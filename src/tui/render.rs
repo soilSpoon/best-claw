@@ -91,7 +91,7 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
     frame.render_widget(events, right[1]);
 
     let help = Line::from(
-        "q quit  |  : command  |  Tab focus  |  pairing list  |  pairing approve <code>  |  model set <name>  |  auth",
+        "q quit  |  : command  |  Tab focus  |  r refresh resources  |  pairing list  |  pairing approve <code>  |  model set <name>  |  auth",
     )
     .fg(Color::DarkGray);
     frame.render_widget(Paragraph::new(help), rows[2]);
@@ -106,13 +106,14 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
     } else {
         prompt_prefix.to_string()
     };
-    let input_block = Block::default().borders(Borders::ALL).title(
-        if state.input_mode == InputMode::Command {
-            "Command"
-        } else {
-            "Input"
-        },
-    );
+    let input_block =
+        Block::default()
+            .borders(Borders::ALL)
+            .title(if state.input_mode == InputMode::Command {
+                "Command"
+            } else {
+                "Input"
+            });
     frame.render_widget(Paragraph::new(prompt).block(input_block), rows[3]);
 }
 
@@ -163,9 +164,11 @@ mod tests {
 
     #[test]
     fn draw_command_mode_renders_command_prompt() {
-        let mut state = AppState::default();
-        state.input_mode = InputMode::Command;
-        state.input_buffer = "pairing list".to_string();
+        let state = AppState {
+            input_mode: InputMode::Command,
+            input_buffer: "pairing list".to_string(),
+            ..AppState::default()
+        };
         let lines = render_lines(&state);
 
         assert!(contains_fragment(&lines, "cmd> pairing list"));
@@ -174,8 +177,10 @@ mod tests {
 
     #[test]
     fn draw_with_pairing_focus_renders_focus_in_header() {
-        let mut state = AppState::default();
-        state.focus = FocusPane::Pairing;
+        let state = AppState {
+            focus: FocusPane::Pairing,
+            ..AppState::default()
+        };
         let lines = render_lines(&state);
 
         assert!(contains_fragment(&lines, "focus=Pairing"));
@@ -183,8 +188,10 @@ mod tests {
 
     #[test]
     fn draw_with_traffic_focus_renders_focus_in_header() {
-        let mut state = AppState::default();
-        state.focus = FocusPane::Traffic;
+        let state = AppState {
+            focus: FocusPane::Traffic,
+            ..AppState::default()
+        };
         let lines = render_lines(&state);
 
         assert!(contains_fragment(&lines, "focus=Traffic"));
@@ -192,8 +199,10 @@ mod tests {
 
     #[test]
     fn draw_with_events_focus_renders_focus_in_header() {
-        let mut state = AppState::default();
-        state.focus = FocusPane::Events;
+        let state = AppState {
+            focus: FocusPane::Events,
+            ..AppState::default()
+        };
         let lines = render_lines(&state);
 
         assert!(contains_fragment(&lines, "focus=Events"));

@@ -386,15 +386,16 @@ fn build_gateway_completion_request_preserves_shape_and_params() {
         text_with_history,
     );
 
-    let expected_turn_input =
-        compose_turn_input(sender_id, chat_id, dm_policy, text_with_history);
+    let expected_turn_input = compose_turn_input(sender_id, chat_id, dm_policy, text_with_history);
     assert_eq!(turn_input, expected_turn_input);
     assert_eq!(request.model, model);
-    assert_eq!(request.messages.len(), 2);
+    assert_eq!(request.messages.len(), 3);
     assert!(matches!(request.messages[0].role, Role::System));
-    assert!(matches!(request.messages[1].role, Role::User));
+    assert!(matches!(request.messages[1].role, Role::System));
+    assert!(matches!(request.messages[2].role, Role::User));
     assert_eq!(request.messages[0].text(), system_prompt);
-    assert_eq!(request.messages[1].text(), expected_turn_input);
+    assert!(request.messages[1].text().starts_with("Current time: "));
+    assert_eq!(request.messages[2].text(), expected_turn_input);
     assert_eq!(request.max_tokens, Some(4096));
     assert_eq!(request.temperature, Some(0.7));
     assert!(!request.stream);
