@@ -9,4 +9,6 @@ pub mod memory;
 pub mod oauth;
 pub mod onboard;
 pub mod pairing_store;
+pub mod secure_actions_store;
 pub mod skills;
+pub mod skills_registry;

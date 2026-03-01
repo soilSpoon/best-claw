@@ -324,11 +324,7 @@ mod tests {
         let path = root.join("a/b/secret.txt");
         write_secret_file(&path, "secret").expect("write secret file");
 
-        let mode = fs::metadata(&path)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 
         let _ = fs::remove_dir_all(root);

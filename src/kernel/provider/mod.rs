@@ -89,9 +89,7 @@ fn is_local_host(host: &str) -> bool {
 
 fn enforce_https_and_ssrf(provider: &str, base_url: &str) -> Result<(), LlmError> {
     let parsed = Url::parse(base_url).map_err(|err| {
-        LlmError::InvalidBaseUrl(format!(
-            "invalid base_url for provider '{provider}': {err}"
-        ))
+        LlmError::InvalidBaseUrl(format!("invalid base_url for provider '{provider}': {err}"))
     })?;
 
     let scheme = parsed.scheme();
@@ -264,7 +262,9 @@ mod tests {
             Ok(_) => panic!("non-https should fail"),
             Err(err) => err,
         };
-        assert!(matches!(err, LlmError::InvalidBaseUrl(message) if message.contains("requires an https")));
+        assert!(
+            matches!(err, LlmError::InvalidBaseUrl(message) if message.contains("requires an https"))
+        );
     }
 
     #[test]
@@ -276,7 +276,9 @@ mod tests {
             Ok(_) => panic!("localhost should fail"),
             Err(err) => err,
         };
-        assert!(matches!(err, LlmError::InvalidBaseUrl(message) if message.contains("must not target localhost/private")));
+        assert!(
+            matches!(err, LlmError::InvalidBaseUrl(message) if message.contains("must not target localhost/private"))
+        );
     }
 
     #[test]

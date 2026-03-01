@@ -4,7 +4,8 @@ use crate::{
     core::session::{InMemorySessionStore, SessionStore},
     extensions::{
         auth::AuthExtension, config::ConfigExtension, onboard::OnboardExtension,
-        pairing::PairingExtension, telegram_gateway::TelegramGatewayExtension, tui::TuiExtension,
+        pairing::PairingExtension, skill_tools::SkillsExtension,
+        telegram_gateway::TelegramGatewayExtension, tui::TuiExtension,
     },
     runtime::core::{AppCore, ExtensionHandler},
 };
@@ -51,6 +52,7 @@ pub fn default_handlers() -> Vec<Arc<dyn ExtensionHandler>> {
         Arc::new(PairingExtension),
         Arc::new(TelegramGatewayExtension),
         Arc::new(TuiExtension),
+        Arc::new(SkillsExtension),
     ]
 }
 

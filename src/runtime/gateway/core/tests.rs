@@ -31,7 +31,10 @@ use crate::{
         SystemPromptPort, ToolRegistryPort, ToolSpec, ToolsPayload,
         conversation::{ConversationKernel, ConversationTurn, GatewayControlPort},
     },
-    runtime::{gateway::formatting::format_unknown_control_command, memory::SqliteMemoryStore, skills::SkillDescriptor},
+    runtime::{
+        gateway::formatting::format_unknown_control_command, memory::SqliteMemoryStore,
+        skills::SkillDescriptor,
+    },
 };
 
 fn unique_temp_path(name: &str) -> PathBuf {
@@ -907,25 +910,27 @@ fn skill_tool_registry_maps_skill_descriptors() {
     }];
     let registry = SkillToolRegistry::from_skills(&skills);
     let payload = registry.tools_for_message(1, "1", "chat", "hi");
-    assert_eq!(payload.tools.len(), 1);
-    assert_eq!(payload.tools[0].name, "skill_calendar_sync");
+    assert_eq!(payload.tools.len(), 2);
+    assert_eq!(payload.tools[0].name, "find_skills");
+    assert_eq!(payload.tools[1].name, "skill_calendar_sync");
     assert!(
-        payload.tools[0].description.contains(
+        payload.tools[1].description.contains(
             "Run skill calendar-sync (version 1, source profile/skills/calendar-sync.md)."
         )
     );
-    assert_eq!(payload.tools[0].parameters["type"], "object");
+    assert_eq!(payload.tools[1].parameters["type"], "object");
     assert_eq!(
-        payload.tools[0].parameters["required"],
+        payload.tools[1].parameters["required"],
         serde_json::json!(["input"])
     );
 }
 
 #[test]
-fn skill_tool_registry_empty_is_empty_payload() {
+fn skill_tool_registry_empty_still_exposes_find_skills() {
     let registry = SkillToolRegistry::from_skills(&[]);
     let payload = registry.tools_for_message(1, "1", "chat", "hi");
-    assert!(payload.is_empty());
+    assert_eq!(payload.tools.len(), 1);
+    assert_eq!(payload.tools[0].name, "find_skills");
 }
 
 #[test]

@@ -5,7 +5,10 @@ use crate::{
     },
     extensions::telegram_gateway::parse_gateway_control_command,
     kernel::{MemoryStorePort, ModelConfigPort, PairingControlPort, SecurityPolicyPort},
-    runtime::memory::resolve_context_window,
+    runtime::{
+        config_files::profile_dir_path, memory::resolve_context_window,
+        secure_actions_store::FileSecureActionsStore,
+    },
 };
 
 use serde_json::{Map, Value};
@@ -83,7 +86,9 @@ async fn handle_control_command(
     command: GatewayControlCommand,
     chat_id: &str,
 ) -> BasicGatewayControlResult {
-    if let Some(result) = handle_basic_gateway_control(model_config, pairing_control, &command).await {
+    if let Some(result) =
+        handle_basic_gateway_control(model_config, pairing_control, &command).await
+    {
         return result;
     }
 
@@ -214,6 +219,168 @@ fn update_gateway_session_for_control(
     session.data = Value::Object(root);
 }
 
+fn secure_actions_store_from_profile() -> Result<FileSecureActionsStore, String> {
+    Ok(FileSecureActionsStore::new(
+        profile_dir_path()?.join("skills-secure-actions.toml"),
+    ))
+}
+
+fn secure_skills_pending_result() -> ConversationTurnResult {
+    let store = match secure_actions_store_from_profile() {
+        Ok(value) => value,
+        Err(err) => {
+            return ConversationTurnResult {
+                blocked: false,
+                user_notice: None,
+                reply: Some(format!("failed to load skills approvals: {err}")),
+                logs: vec![format!("failed resolving profile dir: {err}")],
+                compaction_notice: None,
+            };
+        }
+    };
+
+    let pending = match store.list_pending() {
+        Ok(value) => value,
+        Err(err) => {
+            return ConversationTurnResult {
+                blocked: false,
+                user_notice: None,
+                reply: Some(format!("failed to load skills approvals: {err}")),
+                logs: vec![format!("failed reading secure actions: {err}")],
+                compaction_notice: None,
+            };
+        }
+    };
+
+    let reply = if pending.is_empty() {
+        "no pending security approvals".to_string()
+    } else {
+        pending
+            .iter()
+            .map(|action| {
+                format!(
+                    "code={} sender_id={} chat_id={} requested_at={}",
+                    action.code,
+                    action.requested_by_sender_id,
+                    action.requested_in_chat_id,
+                    action.created_at_epoch_secs,
+                )
+            })
+            .collect::<Vec<String>>()
+            .join("\n")
+    };
+
+    ConversationTurnResult {
+        blocked: false,
+        user_notice: None,
+        reply: Some(reply.clone()),
+        logs: vec![reply],
+        compaction_notice: None,
+    }
+}
+
+fn secure_skills_approve_result(turn: &ConversationTurn, code: &str) -> ConversationTurnResult {
+    let store = match secure_actions_store_from_profile() {
+        Ok(value) => value,
+        Err(err) => {
+            return ConversationTurnResult {
+                blocked: false,
+                user_notice: None,
+                reply: Some(format!("failed to approve skills request: {err}")),
+                logs: vec![format!("failed resolving profile dir: {err}")],
+                compaction_notice: None,
+            };
+        }
+    };
+
+    let action = match store.take_pending_by_code(code) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return ConversationTurnResult {
+                blocked: false,
+                user_notice: None,
+                reply: Some(format!("pending approval not found: {code}")),
+                logs: vec![format!("pending approval not found: {code}")],
+                compaction_notice: None,
+            };
+        }
+        Err(err) => {
+            return ConversationTurnResult {
+                blocked: false,
+                user_notice: None,
+                reply: Some(format!("failed to approve skills request: {err}")),
+                logs: vec![format!("failed reading secure actions: {err}")],
+                compaction_notice: None,
+            };
+        }
+    };
+
+    let reply = match action.kind {
+        crate::core::secure_actions::SecureGatewayActionKind::SkillAddTemplate { name } => {
+            let (exit_code, output) = crate::runtime::entry::run_skills_add(&name, None, true);
+            if exit_code == 0 {
+                format!(
+                    "{}\napproved request {} requested_by={} approved_by={}",
+                    output, action.code, action.requested_by_sender_id, turn.sender_id
+                )
+            } else {
+                output
+            }
+        }
+    };
+
+    ConversationTurnResult {
+        blocked: false,
+        user_notice: None,
+        reply: Some(reply.clone()),
+        logs: vec![reply],
+        compaction_notice: None,
+    }
+}
+
+fn secure_skills_add_template_request_result(
+    turn: &ConversationTurn,
+    name: &str,
+) -> ConversationTurnResult {
+    let store = match secure_actions_store_from_profile() {
+        Ok(value) => value,
+        Err(err) => {
+            return ConversationTurnResult {
+                blocked: false,
+                user_notice: None,
+                reply: Some(format!("failed to queue skills add request: {err}")),
+                logs: vec![format!("failed resolving profile dir: {err}")],
+                compaction_notice: None,
+            };
+        }
+    };
+    let action = match store.queue_skill_add_template(name, turn.sender_id, &turn.chat_id) {
+        Ok(value) => value,
+        Err(err) => {
+            return ConversationTurnResult {
+                blocked: false,
+                user_notice: None,
+                reply: Some(format!("failed to queue skills add request: {err}")),
+                logs: vec![format!("failed queueing secure action: {err}")],
+                compaction_notice: None,
+            };
+        }
+    };
+
+    let reply = format!(
+        "skills add request queued\nrequest code: {}\nrequested command: skills add {} --template\nlocal approval required: best-claw skills approve {}\nlist pending approvals: best-claw skills pending",
+        action.code, name, action.code
+    );
+
+    ConversationTurnResult {
+        blocked: false,
+        user_notice: None,
+        reply: Some(reply.clone()),
+        logs: vec![reply],
+        compaction_notice: None,
+    }
+}
+
 pub(crate) async fn run_control_routing(
     model_config: &dyn ModelConfigPort,
     pairing_control: &dyn PairingControlPort,
@@ -222,6 +389,19 @@ pub(crate) async fn run_control_routing(
     turn: &ConversationTurn,
 ) -> Option<ConversationTurnResult> {
     let control_command = parse_gateway_control_command(&turn.text)?;
+
+    if let GatewayControlCommand::SkillsAddTemplate(name) = &control_command {
+        return Some(secure_skills_add_template_request_result(turn, name));
+    }
+
+    if matches!(control_command, GatewayControlCommand::SkillsPending) {
+        return Some(secure_skills_pending_result());
+    }
+
+    if let GatewayControlCommand::SkillsApprove(code) = &control_command {
+        return Some(secure_skills_approve_result(turn, code));
+    }
+
     let should_persist_session = matches!(
         control_command,
         GatewayControlCommand::PairingList

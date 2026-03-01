@@ -23,6 +23,10 @@ enum CliCommand {
         #[command(subcommand)]
         command: PairingCommand,
     },
+    Skills {
+        #[command(subcommand)]
+        command: SkillsCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -34,6 +38,41 @@ enum ConfigCommand {
 enum PairingCommand {
     List,
     Approve { code: String },
+}
+
+#[derive(Subcommand)]
+enum SkillsCommand {
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    Find {
+        query: String,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    Add {
+        name: String,
+        path: Option<String>,
+        #[arg(long)]
+        template: bool,
+    },
+    Pending,
+    Approve {
+        code: String,
+    },
+    Remove {
+        name: String,
+    },
+    Show {
+        name: String,
+    },
+    Update {
+        name: String,
+        path: String,
+    },
 }
 
 pub(crate) fn parse_command(args: &[String]) -> Result<AppCommand, String> {
@@ -53,6 +92,52 @@ pub(crate) fn parse_command(args: &[String]) -> Result<AppCommand, String> {
         Some(CliCommand::Pairing {
             command: PairingCommand::Approve { code },
         }) => Ok(AppCommand::PairingApprove(code.trim().to_string())),
+        Some(CliCommand::Skills {
+            command: SkillsCommand::List { json },
+        }) => Ok(AppCommand::SkillsList { json }),
+        Some(CliCommand::Skills {
+            command: SkillsCommand::Find { query, limit, json },
+        }) => Ok(AppCommand::SkillsFind {
+            query: query.trim().to_string(),
+            limit,
+            json,
+        }),
+        Some(CliCommand::Skills {
+            command:
+                SkillsCommand::Add {
+                    name,
+                    path,
+                    template,
+                },
+        }) => Ok(AppCommand::SkillsAdd {
+            name: name.trim().to_string(),
+            path: path.map(|value| value.trim().to_string()),
+            template,
+        }),
+        Some(CliCommand::Skills {
+            command: SkillsCommand::Pending,
+        }) => Ok(AppCommand::SkillsPending),
+        Some(CliCommand::Skills {
+            command: SkillsCommand::Approve { code },
+        }) => Ok(AppCommand::SkillsApprove {
+            code: code.trim().to_string(),
+        }),
+        Some(CliCommand::Skills {
+            command: SkillsCommand::Remove { name },
+        }) => Ok(AppCommand::SkillsRemove {
+            name: name.trim().to_string(),
+        }),
+        Some(CliCommand::Skills {
+            command: SkillsCommand::Show { name },
+        }) => Ok(AppCommand::SkillsShow {
+            name: name.trim().to_string(),
+        }),
+        Some(CliCommand::Skills {
+            command: SkillsCommand::Update { name, path },
+        }) => Ok(AppCommand::SkillsUpdate {
+            name: name.trim().to_string(),
+            path: path.trim().to_string(),
+        }),
         None => Ok(AppCommand::Tui),
     }
 }
@@ -106,6 +191,138 @@ mod tests {
         let args = vec!["best-claw".to_string(), "gateway-core".to_string()];
         let command = parse_command(&args).expect("command parse");
         assert_eq!(command, AppCommand::GatewayCore);
+    }
+
+    #[test]
+    fn parses_skills_list() {
+        let args = vec![
+            "best-claw".to_string(),
+            "skills".to_string(),
+            "list".to_string(),
+        ];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(command, AppCommand::SkillsList { json: false });
+    }
+
+    #[test]
+    fn parses_skills_add() {
+        let args = vec![
+            "best-claw".to_string(),
+            "skills".to_string(),
+            "add".to_string(),
+            "calendar".to_string(),
+            "/tmp/calendar.md".to_string(),
+        ];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(
+            command,
+            AppCommand::SkillsAdd {
+                name: "calendar".to_string(),
+                path: Some("/tmp/calendar.md".to_string()),
+                template: false,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_skills_add_template() {
+        let args = vec![
+            "best-claw".to_string(),
+            "skills".to_string(),
+            "add".to_string(),
+            "calendar".to_string(),
+            "--template".to_string(),
+        ];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(
+            command,
+            AppCommand::SkillsAdd {
+                name: "calendar".to_string(),
+                path: None,
+                template: true,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_skills_pending() {
+        let args = vec![
+            "best-claw".to_string(),
+            "skills".to_string(),
+            "pending".to_string(),
+        ];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(command, AppCommand::SkillsPending);
+    }
+
+    #[test]
+    fn parses_skills_approve() {
+        let args = vec![
+            "best-claw".to_string(),
+            "skills".to_string(),
+            "approve".to_string(),
+            "a1b2c3d4".to_string(),
+        ];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(
+            command,
+            AppCommand::SkillsApprove {
+                code: "a1b2c3d4".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn parses_skills_list_json() {
+        let args = vec![
+            "best-claw".to_string(),
+            "skills".to_string(),
+            "list".to_string(),
+            "--json".to_string(),
+        ];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(command, AppCommand::SkillsList { json: true });
+    }
+
+    #[test]
+    fn parses_skills_find() {
+        let args = vec![
+            "best-claw".to_string(),
+            "skills".to_string(),
+            "find".to_string(),
+            "calendar automation".to_string(),
+            "--limit".to_string(),
+            "7".to_string(),
+            "--json".to_string(),
+        ];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(
+            command,
+            AppCommand::SkillsFind {
+                query: "calendar automation".to_string(),
+                limit: Some(7),
+                json: true,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_skills_find_without_limit() {
+        let args = vec![
+            "best-claw".to_string(),
+            "skills".to_string(),
+            "find".to_string(),
+            "github".to_string(),
+        ];
+        let command = parse_command(&args).expect("command parse");
+        assert_eq!(
+            command,
+            AppCommand::SkillsFind {
+                query: "github".to_string(),
+                limit: None,
+                json: false,
+            }
+        );
     }
 
     #[test]

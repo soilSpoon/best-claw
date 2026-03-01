@@ -42,7 +42,7 @@ pub(super) fn format_gateway_started_log(
 
 pub(super) fn format_unknown_control_command(command: &str) -> String {
     format!(
-        "unknown command: {command} (use: pairing list | pairing approve <code> | model set <name> | auth | status)"
+        "unknown command: {command} (use: pairing list | pairing approve <code> | model set <name> | auth | status | skills add-template <name> | skills pending | skills approve <code>)"
     )
 }
 

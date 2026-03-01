@@ -13,7 +13,9 @@ use crate::{
     kernel::{
         ChannelPort, DriverConfig, MemoryStorePort, ModelConfigPort, PairingControlPort,
         SecurityPolicyPort, SystemPromptPort, TelegramChannelPort, TelegramSecurityPolicy,
-        ToolRegistryPort, conversation::{ConversationKernel, StaticSystemPrompt}, create_driver,
+        ToolRegistryPort,
+        conversation::{ConversationKernel, StaticSystemPrompt},
+        create_driver,
     },
     runtime::gateway_context::GatewayRuntimeContext,
 };

@@ -45,6 +45,28 @@ pub(crate) fn parse_gateway_control_command(text: &str) -> Option<GatewayControl
         return Some(GatewayControlCommand::Status);
     }
 
+    for prefix in ["/skills add-template ", "skills add-template "] {
+        if let Some(name) = trimmed.strip_prefix(prefix) {
+            let name = name.trim();
+            if !name.is_empty() {
+                return Some(GatewayControlCommand::SkillsAddTemplate(name.to_string()));
+            }
+        }
+    }
+
+    if trimmed == "/skills pending" || trimmed == "skills pending" {
+        return Some(GatewayControlCommand::SkillsPending);
+    }
+
+    for prefix in ["/skills approve ", "skills approve "] {
+        if let Some(code) = trimmed.strip_prefix(prefix) {
+            let code = code.trim();
+            if !code.is_empty() {
+                return Some(GatewayControlCommand::SkillsApprove(code.to_string()));
+            }
+        }
+    }
+
     None
 }
 
@@ -151,10 +173,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_skills_add_template_command() {
+        assert_eq!(
+            parse_gateway_control_command("/skills add-template planner"),
+            Some(GatewayControlCommand::SkillsAddTemplate(
+                "planner".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn parses_skills_pending_and_approve_commands() {
+        assert_eq!(
+            parse_gateway_control_command("/skills pending"),
+            Some(GatewayControlCommand::SkillsPending)
+        );
+        assert_eq!(
+            parse_gateway_control_command("skills approve abcd1234"),
+            Some(GatewayControlCommand::SkillsApprove("abcd1234".to_string()))
+        );
+    }
+
+    #[test]
     fn rejects_invalid_or_incomplete_commands() {
         assert_eq!(parse_gateway_control_command(""), None);
         assert_eq!(parse_gateway_control_command("/pairing approve   "), None);
         assert_eq!(parse_gateway_control_command("/model set   "), None);
+        assert_eq!(parse_gateway_control_command("/skills approve   "), None);
     }
 
     #[test]

@@ -212,7 +212,7 @@ fn format_gateway_started_log_preserves_output_shape() {
 fn format_unknown_control_command_preserves_output_shape() {
     assert_eq!(
         format_unknown_control_command("wat"),
-        "unknown command: wat (use: pairing list | pairing approve <code> | model set <name> | auth | status)"
+        "unknown command: wat (use: pairing list | pairing approve <code> | model set <name> | auth | status | skills add-template <name> | skills pending | skills approve <code>)"
     );
 }
 
@@ -228,7 +228,7 @@ fn format_gateway_started_log_with_empty_fields() {
 fn format_unknown_control_command_with_empty_command() {
     assert_eq!(
         format_unknown_control_command(""),
-        "unknown command:  (use: pairing list | pairing approve <code> | model set <name> | auth | status)"
+        "unknown command:  (use: pairing list | pairing approve <code> | model set <name> | auth | status | skills add-template <name> | skills pending | skills approve <code>)"
     );
 }
 

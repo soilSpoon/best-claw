@@ -5,4 +5,7 @@ pub(crate) enum GatewayControlCommand {
     ModelSet(String),
     AuthLogin,
     Status,
+    SkillsAddTemplate(String),
+    SkillsPending,
+    SkillsApprove(String),
 }

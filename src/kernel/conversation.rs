@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use chrono::{Local, Utc};
 
 use crate::{
-    core::{gateway_control::GatewayControlCommand, profile::compose_turn_input, session::SessionStore},
+    core::{
+        gateway_control::GatewayControlCommand, profile::compose_turn_input, session::SessionStore,
+    },
     kernel::{
         CompletionRequest, LlmDriver, MemoryStorePort, Message as LlmMessage, ModelConfigPort,
         PairingControlPort, SecurityPolicyPort, SystemPromptPort, ToolRegistryPort,
@@ -163,12 +165,16 @@ pub(crate) async fn handle_basic_gateway_control(
             Some(BasicGatewayControlResult { logs: lines, reply })
         }
         GatewayControlCommand::Status => None,
+        GatewayControlCommand::SkillsAddTemplate(_) => None,
+        GatewayControlCommand::SkillsPending => None,
+        GatewayControlCommand::SkillsApprove(_) => None,
     }
 }
 
 impl ConversationKernel {
     pub async fn handle_turn(&mut self, turn: ConversationTurn) -> ConversationTurnResult {
-        if let Some(result) = pre_turn_pipeline::run_security_gate(self.security_policy.as_ref(), &turn)
+        if let Some(result) =
+            pre_turn_pipeline::run_security_gate(self.security_policy.as_ref(), &turn)
         {
             return result;
         }
