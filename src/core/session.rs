@@ -55,7 +55,7 @@ mod tests {
 
     use super::{InMemorySessionStore, Session, SessionKey, SessionStore};
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn in_memory_store_round_trip() {
         let store = InMemorySessionStore::default();
         let key = SessionKey {

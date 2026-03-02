@@ -10,20 +10,20 @@ clap = { version = "4", default-features = false, features = ["derive", "std"] }
 dirs = "6"
 async-trait = "0.1"
 futures = "0.3"
-rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "blocking"] }
+rand = "0.10.0"
+reqwest = { version = "0.13.2", default-features = false, features = ["rustls", "json", "stream", "form"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 chacha20poly1305 = { version = "0.10", features = ["std"] }
 tokio = { version = "1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-stream = "0.1"
-toml = "0.8"
-teloxide = { version = "0.13", default-features = false, features = ["ctrlc_handler", "rustls"] }
+toml = "1.0"
+teloxide = { version = "0.17", default-features = false, features = ["ctrlc_handler", "rustls"] }
 ratatui = "0.30.0"
 crossterm = "0.29"
 sysinfo = "0.38"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.38.0", features = ["bundled"] }
 chrono = { version = "0.4", default-features = true, features = ["clock"] }
 
 [profile.release]

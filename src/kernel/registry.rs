@@ -62,7 +62,7 @@ mod tests {
 
     use super::AppBuilder;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn app_builder_builds_dispatchable_core() {
         let core = AppBuilder::new().build();
         let result = core.dispatch(Command::Tui).await;

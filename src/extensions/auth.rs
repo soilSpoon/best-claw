@@ -38,7 +38,7 @@ mod tests {
         assert!(!extension.handles(&Command::Onboard));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_unsupported_command_returns_error() {
         let extension = AuthExtension;
         let event_bus = EventBus::new();

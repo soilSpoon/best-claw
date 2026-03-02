@@ -688,13 +688,13 @@ fn join_runtime_thread_returns_false_on_panic() {
     assert!(!join_runtime_thread(handle));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn await_control_task_returns_true_on_success() {
     let task = tokio::spawn(async {});
     assert!(await_control_task(task).await);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn await_control_task_returns_false_on_abort_or_panic() {
     let task = tokio::spawn(async {
         panic!("boom");
@@ -720,7 +720,7 @@ fn default_executor_spawn_stdin_reader_returns_joinable_thread_in_tests() {
     assert!(join_runtime_thread(handle));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_executor_run_telegram_adapter_uses_injected_runner() {
     let (log_tx, _log_rx) = mpsc::channel::<String>();
     let (_shutdown_tx, shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
@@ -834,7 +834,7 @@ fn shared_model_config_roundtrip_updates_model() {
     assert_eq!(model.current_model(), "gpt-5");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn file_pairing_control_list_pending_success_and_error_paths() {
     let ok_control = FilePairingControl::new(unique_temp_path("file-pairing-ok"));
     let pending = ok_control.list_pending().await.expect("list pending");
@@ -851,14 +851,14 @@ async fn file_pairing_control_list_pending_success_and_error_paths() {
     let _ = fs::remove_dir_all(&dir_path);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn file_pairing_control_approve_returns_message() {
     let control = FilePairingControl::new(unique_temp_path("file-pairing-approve"));
     let message = control.approve("ABC123").await.expect("approve message");
     assert!(!message.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_control_loop_forwards_logs_and_stops_on_channel_close() {
     let runtime = runtime_context("gpt-4.1-mini", unique_temp_path("loop-forwards"), "pairing");
     let handler: Arc<dyn GatewayControlPort> = Arc::new(DefaultGatewayControlHandler::new(runtime));
@@ -885,7 +885,7 @@ async fn run_control_loop_forwards_logs_and_stops_on_channel_close() {
     assert!(logs.contains(&"model switched to gpt-5".to_string()));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_control_loop_ignores_log_send_failures_and_finishes() {
     let handler: Arc<dyn GatewayControlPort> = Arc::new(FixedLogsControlHandler {
         lines: vec!["line-a".to_string(), "line-b".to_string()],
@@ -907,6 +907,7 @@ fn skill_tool_registry_maps_skill_descriptors() {
         name: "calendar-sync".to_string(),
         version: "1".to_string(),
         source: "profile/skills/calendar-sync.md".to_string(),
+        inline_body: None,
     }];
     let registry = SkillToolRegistry::from_skills(&skills);
     let payload = registry.tools_for_message(1, "1", "chat", "hi");
@@ -974,6 +975,7 @@ fn skill_tool_registry_execute_skill_call_success_and_unknown_tool() {
         name: "calendar-sync".to_string(),
         version: "1".to_string(),
         source: skill_path.to_string_lossy().to_string(),
+        inline_body: None,
     }];
 
     let registry = SkillToolRegistry::from_skills(&skills);
@@ -1004,6 +1006,26 @@ fn skill_tool_registry_execute_skill_call_success_and_unknown_tool() {
 }
 
 #[test]
+fn skill_tool_registry_uses_inline_body_when_present() {
+    let skills = vec![SkillDescriptor {
+        name: "planner".to_string(),
+        version: "1".to_string(),
+        source: "builtin:planner".to_string(),
+        inline_body: Some("# inline planner".to_string()),
+    }];
+
+    let registry = SkillToolRegistry::from_skills(&skills);
+    let result: serde_json::Value = serde_json::from_str(&registry.execute_skill_call(
+        "skill_planner",
+        &serde_json::json!({ "input": "plan" }),
+    ))
+    .expect("inline call json");
+
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["content_markdown"], "# inline planner");
+}
+
+#[test]
 fn skill_tool_registry_as_any_supports_downcast() {
     let registry = SkillToolRegistry::from_skills(&[]);
     let as_trait: &dyn ToolRegistryPort = &registry;
@@ -1011,7 +1033,7 @@ fn skill_tool_registry_as_any_supports_downcast() {
     assert!(any.downcast_ref::<SkillToolRegistry>().is_some());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_model_set_updates_kernel_and_logs() {
     let runtime = runtime_context(
         "gpt-4.1-mini",
@@ -1024,7 +1046,7 @@ async fn default_control_handler_model_set_updates_kernel_and_logs() {
     assert_eq!(logs, vec!["model switched to gpt-5".to_string()]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_unknown_keeps_model_and_returns_unknown_log() {
     let runtime = runtime_context(
         "gpt-4.1-mini",
@@ -1037,7 +1059,7 @@ async fn default_control_handler_unknown_keeps_model_and_returns_unknown_log() {
     assert_eq!(logs, vec![format_unknown_control_command("wat")]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn handle_control_command_core_unknown_returns_unknown_log() {
     let runtime = runtime_context(
         "gpt-4.1-mini",
@@ -1048,7 +1070,7 @@ async fn handle_control_command_core_unknown_returns_unknown_log() {
     assert_eq!(logs, vec![format_unknown_control_command("wat")]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_status_returns_status_log() {
     let runtime = runtime_context(
         "gpt-4.1-mini",
@@ -1063,7 +1085,7 @@ async fn default_control_handler_status_returns_status_log() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_pairing_list_missing_file_returns_pending_message() {
     let runtime = runtime_context(
         "gpt-4.1-mini",
@@ -1076,7 +1098,7 @@ async fn default_control_handler_pairing_list_missing_file_returns_pending_messa
     assert!(logs[0].contains("pairing pending:"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_pairing_list_directory_returns_error_message() {
     let pairing_path = unique_temp_path("handler-pairing-list-dir");
     fs::create_dir_all(&pairing_path).expect("mkdir");
@@ -1088,7 +1110,7 @@ async fn default_control_handler_pairing_list_directory_returns_error_message() 
     let _ = fs::remove_dir_all(&pairing_path);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_pairing_approve_returns_message() {
     let runtime = runtime_context(
         "gpt-4.1-mini",
@@ -1100,7 +1122,7 @@ async fn default_control_handler_pairing_approve_returns_message() {
     assert_eq!(logs.len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_auth_login_returns_failure_path_without_config() {
     let _guard = TempEnvGuard::enter("handler-auth-login-no-config", Some("test-key"));
     let runtime = runtime_context(
@@ -1113,7 +1135,7 @@ async fn default_control_handler_auth_login_returns_failure_path_without_config(
     assert!(!logs.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_blocks_when_policy_denies() {
     let mut kernel = kernel_no_memory(
         Arc::new(ErrorDriver),
@@ -1130,7 +1152,7 @@ async fn conversation_kernel_blocks_when_policy_denies() {
     assert_eq!(result.logs, vec!["denied".to_string()]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_blocks_on_policy_error() {
     let mut kernel = kernel_no_memory(
         Arc::new(ErrorDriver),
@@ -1146,7 +1168,7 @@ async fn conversation_kernel_blocks_on_policy_error() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_handles_status_control_without_memory() {
     let mut kernel = kernel_no_memory(
         Arc::new(ErrorDriver),
@@ -1159,7 +1181,7 @@ async fn conversation_kernel_handles_status_control_without_memory() {
     assert!(result.logs.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_handles_pairing_list_control() {
     let runtime = runtime_context(
         "gpt-4.1-mini",
@@ -1199,7 +1221,7 @@ async fn conversation_kernel_handles_pairing_list_control() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_handles_model_set_control() {
     let runtime = runtime_context(
         "gpt-4.1-mini",
@@ -1218,7 +1240,7 @@ async fn conversation_kernel_handles_model_set_control() {
     assert_eq!(runtime.model_config.current_model(), "gpt-test");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_llm_success_without_tools() {
     let tools_was_some = Arc::new(std::sync::Mutex::new(None));
     let driver = RecordingDriver {
@@ -1245,7 +1267,7 @@ async fn conversation_kernel_llm_success_without_tools() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_llm_success_with_tools() {
     let tools_was_some = Arc::new(std::sync::Mutex::new(None));
     let driver = RecordingDriver {
@@ -1260,7 +1282,7 @@ async fn conversation_kernel_llm_success_with_tools() {
     assert_eq!(*tools_was_some.lock().expect("tools lock"), Some(true));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_tool_loop_single_iteration_disables_tools_on_second_call() {
     let first_tools_was_some = Arc::new(std::sync::Mutex::new(None));
     let second_tools_was_some = Arc::new(std::sync::Mutex::new(None));
@@ -1286,7 +1308,7 @@ async fn conversation_kernel_tool_loop_single_iteration_disables_tools_on_second
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_llm_error_uses_fallback_reply() {
     let mut kernel = kernel_no_memory(
         Arc::new(ErrorDriver),
@@ -1298,7 +1320,7 @@ async fn conversation_kernel_llm_error_uses_fallback_reply() {
     assert!(result.logs.iter().any(|l| l.contains("driver failed")));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_status_with_memory_store_enabled() {
     let _guard = TempEnvGuard::enter("kernel-status-memory", Some("test-key"));
     let store = temp_memory_store("status-memory");
@@ -1322,7 +1344,7 @@ async fn conversation_kernel_status_with_memory_store_enabled() {
     assert!(reply.contains("total_tokens="));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_llm_with_memory_no_compaction_notice() {
     let _guard = TempEnvGuard::enter("kernel-memory-no-compact", Some("test-key"));
     let tools_was_some = Arc::new(std::sync::Mutex::new(None));
@@ -1437,7 +1459,7 @@ async fn conversation_kernel_llm_with_memory_compaction_failure_sets_notice() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_auth_login_success_appends_success_log() {
     let _guard = TempEnvGuard::enter("auth-login-success", Some("test-key"));
     crate::runtime::oauth::set_test_auth_login_result_for_tui(Some((
@@ -1464,7 +1486,7 @@ async fn default_control_handler_auth_login_success_appends_success_log() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_auth_login_failure_does_not_append_success_log() {
     let _guard = TempEnvGuard::enter("auth-login-failure", Some("test-key"));
     crate::runtime::oauth::set_test_auth_login_result_for_tui(Some((
@@ -1485,7 +1507,7 @@ async fn default_control_handler_auth_login_failure_does_not_append_success_log(
     assert_eq!(logs, vec!["oauth login failed".to_string()]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_control_handler_pairing_approve_success_with_real_file() {
     let _guard = TempEnvGuard::enter("pairing-approve-success", Some("test-key"));
     let config_path = crate::runtime::config_files::default_config_path().expect("config path");
@@ -1514,7 +1536,7 @@ async fn default_control_handler_pairing_approve_success_with_real_file() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_success_path() {
     let guard = TempEnvGuard::enter("core-success", Some("test-key"));
     let base = guard.home.join(".best-claw");
@@ -1540,7 +1562,7 @@ async fn run_gateway_core_with_executor_success_path() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_fails_when_driver_creation_fails() {
     let guard = TempEnvGuard::enter("core-driver-fail", None);
     let base = guard.home.join(".best-claw");
@@ -1559,7 +1581,7 @@ async fn run_gateway_core_with_executor_fails_when_driver_creation_fails() {
     assert!(message.contains("Missing API key"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_logs_skills_discovery_warnings_when_skills_path_is_file() {
     let guard = TempEnvGuard::enter("core-skills-discovery-warning", Some("test-key"));
     let base = guard.home.join(".best-claw");
@@ -1587,7 +1609,7 @@ async fn run_gateway_core_with_executor_logs_skills_discovery_warnings_when_skil
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_restores_enabled_skills() {
     let guard = TempEnvGuard::enter("core-skills-restored", Some("test-key"));
     let base = guard.home.join(".best-claw");
@@ -1616,7 +1638,7 @@ async fn run_gateway_core_with_executor_restores_enabled_skills() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_fails_when_startup_files_missing() {
     let guard = TempEnvGuard::enter("core-startup-missing", Some("test-key"));
     let base = guard.home.join(".best-claw");
@@ -1633,7 +1655,7 @@ async fn run_gateway_core_with_executor_fails_when_startup_files_missing() {
     assert!(message.contains("config.toml"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_fails_when_bot_token_empty() {
     let guard = TempEnvGuard::enter("core-empty-bot-token", Some("test-key"));
     let base = guard.home.join(".best-claw");
@@ -1652,7 +1674,7 @@ async fn run_gateway_core_with_executor_fails_when_bot_token_empty() {
     assert_eq!(message, "telegram bot token is empty in secrets.toml");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_fails_when_profile_markdown_is_unreadable() {
     let guard = TempEnvGuard::enter("core-profile-md-fail", Some("test-key"));
     let base = guard.home.join(".best-claw");
@@ -1682,7 +1704,7 @@ fn write_gateway_config_non_pairing(path: &Path) {
     .expect("write config");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_works_when_dm_policy_is_not_pairing() {
     let guard = TempEnvGuard::enter("core-no-pairing-store", Some("test-key"));
     let base = guard.home.join(".best-claw");
@@ -1701,7 +1723,7 @@ async fn run_gateway_core_with_executor_works_when_dm_policy_is_not_pairing() {
     assert_eq!(message, "gateway stopped");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_with_executor_logs_memory_disabled_when_db_path_is_directory() {
     let guard = TempEnvGuard::enter("core-memory-disabled", Some("test-key"));
     let base = guard.home.join(".best-claw");
@@ -1728,7 +1750,7 @@ async fn run_gateway_core_with_executor_logs_memory_disabled_when_db_path_is_dir
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_uses_default_executor_in_tests() {
     let _guard = TempEnvGuard::enter("core-default-executor", Some("test-key"));
     let (code, message) = run_gateway_core(InMemorySessionStore::shared()).await;
@@ -1736,12 +1758,12 @@ async fn run_gateway_core_uses_default_executor_in_tests() {
     assert!(message.contains("config.toml"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn default_executor_default_constructor_is_callable() {
     let _executor = DefaultGatewayCoreExecutor::default();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_handles_pairing_list_control_error() {
     let pairing_path = unique_temp_path("kernel-pairing-list-error");
     fs::create_dir_all(&pairing_path).expect("mkdir pairing path dir");
@@ -1763,7 +1785,7 @@ async fn conversation_kernel_handles_pairing_list_control_error() {
     let _ = fs::remove_dir_all(&pairing_path);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_handles_pairing_approve_control() {
     let _guard = TempEnvGuard::enter("kernel-pairing-approve", Some("test-key"));
     let config_path = crate::runtime::config_files::default_config_path().expect("config path");
@@ -1819,7 +1841,7 @@ async fn conversation_kernel_handles_pairing_approve_control() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_handles_auth_control_success() {
     let _guard = TempEnvGuard::enter("kernel-auth-control-success", Some("test-key"));
     crate::runtime::oauth::set_test_auth_login_result_for_tui(Some((
@@ -1864,7 +1886,7 @@ async fn conversation_kernel_handles_auth_control_success() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn conversation_kernel_handles_auth_control_failure_uses_last_line() {
     let _guard = TempEnvGuard::enter("kernel-auth-control-fail", Some("test-key"));
     crate::runtime::oauth::set_test_auth_login_result_for_tui(Some((

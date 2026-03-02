@@ -71,8 +71,12 @@ impl SkillToolRegistry {
                 }),
             ));
 
-            let body = std::fs::read_to_string(&skill.source)
-                .unwrap_or_else(|err| format!("failed loading skill {}: {err}", skill.name));
+            let body = if let Some(inline) = &skill.inline_body {
+                inline.clone()
+            } else {
+                std::fs::read_to_string(&skill.source)
+                    .unwrap_or_else(|err| format!("failed loading skill {}: {err}", skill.name))
+            };
             handlers.insert(
                 tool_name,
                 SkillToolHandler::Local {

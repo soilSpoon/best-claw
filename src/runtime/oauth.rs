@@ -15,7 +15,6 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit},
 };
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -62,14 +61,12 @@ fn token_store_path(config: &ConfigFile) -> PathBuf {
 }
 
 fn generate_verifier() -> String {
-    let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    let bytes: [u8; 32] = rand::random();
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
 fn generate_state() -> String {
-    let mut bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    let bytes: [u8; 16] = rand::random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -94,8 +91,7 @@ fn encrypt_token(token: &StoredToken, key_base64: &str) -> Result<String, String
     let key = decode_key(key_base64)?;
     let cipher = XChaCha20Poly1305::new((&key).into());
 
-    let mut nonce_bytes = [0u8; 24];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce_bytes: [u8; 24] = rand::random();
     let nonce = XNonce::from(nonce_bytes);
 
     let plaintext = serde_json::to_vec(token)
@@ -1119,7 +1115,10 @@ mod tests {
 
     #[test]
     fn exchange_token_with_client_success_from_local_server() {
-        let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("create tokio runtime");
         let client = reqwest::Client::new();
         let (url, handle) = start_single_response_test_server(
             "200 OK",
@@ -1143,7 +1142,10 @@ mod tests {
 
     #[test]
     fn exchange_token_with_client_non_success_status_returns_error() {
-        let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("create tokio runtime");
         let client = reqwest::Client::new();
         let (url, handle) =
             start_single_response_test_server("400 Bad Request", r#"{"error":"invalid_grant"}"#);
@@ -1166,7 +1168,10 @@ mod tests {
 
     #[test]
     fn exchange_token_with_client_invalid_json_returns_parse_error() {
-        let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("create tokio runtime");
         let client = reqwest::Client::new();
         let (url, handle) = start_single_response_test_server("200 OK", "not-json");
 
@@ -1352,7 +1357,10 @@ mod tests {
 
     #[test]
     fn exchange_token_with_client_request_failure_returns_error() {
-        let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("create tokio runtime");
         let client = reqwest::Client::new();
         let listener = TcpListener::bind("127.0.0.1:0").expect("reserve local port");
         let addr = listener.local_addr().expect("reserved local addr");
@@ -1374,7 +1382,10 @@ mod tests {
     #[test]
     fn run_oauth_login_missing_config_returns_read_error() {
         with_temp_home("oauth_missing_config", |_| {
-            let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("create tokio runtime");
             let (code, message) = runtime.block_on(run_oauth_login(|_| {}, false));
             assert_eq!(code, 2);
             assert!(message.contains("failed reading"));
@@ -1386,7 +1397,10 @@ mod tests {
     fn run_oauth_login_missing_secrets_returns_read_error() {
         with_temp_home("oauth_missing_secrets", |home| {
             write_default_config(home);
-            let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("create tokio runtime");
             let (code, message) = runtime.block_on(run_oauth_login(|_| {}, false));
             assert_eq!(code, 2);
             assert!(message.contains("failed reading"));
@@ -1399,7 +1413,10 @@ mod tests {
         with_temp_home("oauth_empty_key", |home| {
             write_default_config(home);
             write_secrets_with_key(home, "");
-            let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("create tokio runtime");
             let (code, message) = runtime.block_on(run_oauth_login(|_| {}, false));
             assert_eq!(code, 2);
             assert_eq!(
@@ -1415,7 +1432,10 @@ mod tests {
             write_default_config(home);
             write_secrets_with_key(home, &URL_SAFE_NO_PAD.encode([11u8; 32]));
             let occupied = TcpListener::bind("127.0.0.1:1455").expect("occupy oauth callback port");
-            let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("create tokio runtime");
             let (code, message) = runtime.block_on(run_oauth_login(|_| {}, false));
             drop(occupied);
             assert_eq!(code, 2);

@@ -48,6 +48,7 @@ pub struct DriverConfig {
     pub provider: String,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
+    pub client: Option<reqwest::Client>,
 }
 
 impl DriverConfig {
@@ -56,6 +57,7 @@ impl DriverConfig {
             provider: provider.into(),
             api_key: None,
             base_url: None,
+            client: None,
         }
     }
 
@@ -66,6 +68,11 @@ impl DriverConfig {
 
     pub fn with_base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = Some(url.into());
+        self
+    }
+
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = Some(client);
         self
     }
 }

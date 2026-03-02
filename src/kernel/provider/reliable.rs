@@ -258,7 +258,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn test_retry_on_rate_limit() {
         let driver = Arc::new(MockDriver::new("test", 2));
         let reliable = ReliableDriver::new(vec![("test".to_string(), driver)])
@@ -277,7 +277,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn test_fallback_to_next_provider() {
         let failing = Arc::new(MockDriver::new("failing", 100));
         let working = Arc::new(MockDriver::new("working", 0));
@@ -303,7 +303,7 @@ mod tests {
         assert!(response.content.contains("working"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn test_model_fallback_chain() {
         let driver = Arc::new(MockDriver::new("test", 0));
         let mut fallbacks = HashMap::new();
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(no_fallback, vec!["claude-3"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn test_all_providers_fail() {
         let failing1 = Arc::new(MockDriver::new("failing1", 100));
         let failing2 = Arc::new(MockDriver::new("failing2", 100));
@@ -348,7 +348,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn test_stream_all_failed_and_capabilities() {
         let failing = Arc::new(MockDriver::new("failing-stream", 0));
         let reliable = ReliableDriver::new(vec![(
@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(reliable.provider_name(), "reliable");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn test_context_overflow_short_circuits_model_chain() {
         struct OverflowDriver;
         #[async_trait]

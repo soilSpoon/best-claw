@@ -374,7 +374,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_core_non_text_logs_and_returns() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -396,7 +396,7 @@ mod tests {
         assert!(logs.iter().any(|line| line == "ignored non-text message"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_core_unknown_sender_logs_and_returns() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -421,7 +421,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_core_allowed_sender_invokes_turn_handler_and_forwards_logs_without_outgoing() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -459,7 +459,7 @@ mod tests {
         assert!(!logs.iter().any(|line| line.starts_with("send failed:")));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_core_with_sender_reports_send_failure() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -491,7 +491,7 @@ mod tests {
         assert!(logs.iter().any(|line| line == "send failed: boom"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_core_with_sender_sends_plain_and_html_outgoing() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(received, "ping");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_telegram_message_invokes_kernel_and_forwards_incoming_log() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -677,7 +677,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_telegram_message_entrypoint_processes_message() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -710,7 +710,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_core_with_sender_without_messages_does_not_call_sender() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, _rx) = mpsc::channel();
@@ -760,7 +760,7 @@ mod tests {
         assert_eq!(parse_sender_id("42x"), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn maybe_spawn_typing_loop_respects_toggle() {
         let bot = teloxide::Bot::new("dummy-token");
         let none = super::maybe_spawn_typing_loop(false, &bot, ChatId(100));
@@ -773,7 +773,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_core_with_sender_reports_partial_send_failure_after_success() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(chat_id, ChatId(8642));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_telegram_message_with_typing_non_text_logs_ignored() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();
@@ -884,7 +884,7 @@ mod tests {
         assert!(logs.iter().any(|line| line == "ignored non-text message"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_telegram_message_with_typing_unknown_sender_logs_blocked() {
         let bot = teloxide::Bot::new("dummy-token");
         let (tx, rx) = mpsc::channel();

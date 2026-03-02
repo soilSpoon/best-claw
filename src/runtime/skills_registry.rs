@@ -170,22 +170,33 @@ fn build_search_url(query: &str, limit: u32) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-fn fetch_registry_results(query: &str, limit: u32) -> Result<Vec<RegistrySkill>, String> {
+async fn fetch_registry_results_async(query: &str, limit: u32) -> Result<Vec<RegistrySkill>, String> {
     let url = build_search_url(query, limit)?;
-    let response = reqwest::blocking::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .build()
-        .map_err(|err| format!("failed creating request client: {err}"))?
+        .map_err(|err| format!("failed creating request client: {err}"))?;
+    let response = client
         .get(url)
         .send()
+        .await
         .map_err(|err| format!("request error: {err}"))?;
     if !response.status().is_success() {
         return Err(format!("registry returned status {}", response.status()));
     }
     let json: serde_json::Value = response
         .json()
+        .await
         .map_err(|err| format!("invalid registry response: {err}"))?;
     Ok(extract_results(&json))
+}
+
+fn fetch_registry_results(query: &str, limit: u32) -> Result<Vec<RegistrySkill>, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed creating tokio runtime: {err}"))?;
+    runtime.block_on(fetch_registry_results_async(query, limit))
 }
 
 pub(crate) fn search_registry_skills(

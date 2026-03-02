@@ -10,7 +10,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::RngCore;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub(crate) const DEFAULT_CODEX_PROVIDER: &str = "openai";
@@ -199,8 +198,7 @@ pub(crate) fn read_toml_file<T: DeserializeOwned>(path: &Path) -> Result<T, Stri
 }
 
 pub(crate) fn generate_token_store_key_base64() -> String {
-    let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    let bytes: [u8; 32] = rand::random();
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

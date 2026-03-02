@@ -232,7 +232,7 @@ fn format_unknown_control_command_with_empty_command() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_smoke_returns_quickly_with_non_empty_message() {
     let result = tokio::time::timeout(
         Duration::from_secs(3),
@@ -326,7 +326,7 @@ fn load_profile_system_prompt_with_mixed_present_and_missing_files() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_fails_when_config_missing() {
     let _home = TempHomeGuard::enter("gateway-core-missing-config");
     let (code, message) = run_gateway_core(InMemorySessionStore::shared()).await;
@@ -335,7 +335,7 @@ async fn run_gateway_core_fails_when_config_missing() {
     assert!(message.contains("config.toml"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_fails_when_config_invalid() {
     let home = TempHomeGuard::enter("gateway-core-invalid-config");
     let base = home.home.join(".best-claw");
@@ -351,7 +351,7 @@ async fn run_gateway_core_fails_when_config_invalid() {
     assert!(message.contains("config.toml"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_fails_when_secrets_missing() {
     let home = TempHomeGuard::enter("gateway-core-missing-secrets");
     let base = home.home.join(".best-claw");
@@ -363,7 +363,7 @@ async fn run_gateway_core_fails_when_secrets_missing() {
     assert!(message.contains("secrets.toml"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn run_gateway_core_fails_when_telegram_token_empty() {
     let home = TempHomeGuard::enter("gateway-core-empty-bot-token");
     let base = home.home.join(".best-claw");
@@ -457,7 +457,7 @@ fn process_bridge_map_tui_result_to_exit_covers_branches() {
     assert_eq!(err, (2, "boom".to_string()));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn gateway_mod_run_gateway_core_path_is_callable() {
     let _home = TempHomeGuard::enter("gateway-mod-run-core-path");
     let (code, message) =

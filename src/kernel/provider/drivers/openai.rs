@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(driver.provider_name(), "openai-compatible");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn test_complete_success_via_local_server() {
         let body = r#"{"id":"c1","model":"gpt-4o-mini","choices":[{"message":{"content":"hello","tool_calls":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
         let (base_url, handle) = start_single_response_test_server("200 OK", body);
@@ -746,7 +746,7 @@ mod tests {
         assert_eq!(result.usage.completion_tokens, 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn test_complete_non_200_maps_to_api_error() {
         let (base_url, handle) =
             start_single_response_test_server("400 Bad Request", r#"{"error":"bad"}"#);

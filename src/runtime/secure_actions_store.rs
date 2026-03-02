@@ -3,7 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rand::RngCore;
 
 use crate::{
     core::secure_actions::{SecureGatewayAction, SecureGatewayActionFile, SecureGatewayActionKind},
@@ -18,8 +17,7 @@ fn now_epoch_secs() -> u64 {
 }
 
 fn generate_action_code() -> String {
-    let mut bytes = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    let bytes: [u8; 4] = rand::random();
     format!("{:08x}", u32::from_le_bytes(bytes))
 }
 

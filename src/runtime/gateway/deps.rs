@@ -14,7 +14,7 @@ use crate::{
         memory::SqliteMemoryStore,
         oauth::resolve_oauth_access_token,
         pairing_store::{FilePairingStore, approve_pairing_code, load_pairing_file},
-        skills::{SkillDescriptor, load_profile_skills},
+        skills::{SkillDescriptor, load_all_skills},
     },
 };
 
@@ -72,7 +72,7 @@ pub(super) fn run_gateway_pairing_approve(path: &Path, code: &str) -> (i32, Stri
 pub(super) fn load_gateway_skills(
     profile_dir: &Path,
 ) -> Result<Vec<GatewaySkillDescriptor>, String> {
-    load_profile_skills(profile_dir)
+    load_all_skills(profile_dir)
 }
 
 pub(super) fn open_gateway_memory_store() -> Result<SqliteMemoryStore, String> {

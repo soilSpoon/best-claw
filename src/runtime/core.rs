@@ -92,7 +92,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn dispatch_routes_to_matching_extension_handler() {
         let core = AppCore {
             event_bus: EventBus::new(),
@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(result, (0, "handled".to_string()));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn dispatch_tracks_last_command_in_state() {
         let core = AppCore {
             event_bus: EventBus::new(),
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(state.last_command, Some(Command::AuthLogin));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn event_bus_subscription_works_from_core() {
         let core = AppCore::new(vec![], InMemorySessionStore::shared());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -138,7 +138,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn dispatch_returns_unhandled_when_no_handler_matches() {
         let core = AppCore {
             event_bus: EventBus::new(),
@@ -183,7 +183,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn dispatch_uses_first_matching_handler_only() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let core = AppCore {

@@ -145,10 +145,11 @@ pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmErr
         )));
     }
 
-    Ok(Arc::new(OpenAiDriver::new(
-        api_key.unwrap_or_default(),
-        base_url,
-    )))
+    let client = config.client.clone().unwrap_or_default();
+
+    Ok(Arc::new(
+        OpenAiDriver::new(api_key.unwrap_or_default(), base_url).with_client(client),
+    ))
 }
 
 #[cfg(test)]

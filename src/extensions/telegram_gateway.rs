@@ -214,7 +214,10 @@ mod tests {
                 seen_clone.lock().expect("seen lock").push(event);
             }));
 
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let (code, output) = runtime.block_on(extension.handle(
                 Command::GatewayCore,
                 HandlerContext {

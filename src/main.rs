@@ -81,7 +81,10 @@ mod tests {
     #[test]
     fn run_from_args_default_args_returns_zero() {
         with_temp_home("run-from-args-default", || {
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let code = runtime.block_on(run_from_args(vec!["best-claw".to_string()]));
             assert_eq!(code, 0);
         });
@@ -90,7 +93,10 @@ mod tests {
     #[test]
     fn run_main_invokes_exit_fn_with_exit_code() {
         with_temp_home("run-main-unknown-command", || {
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let exit_code = Cell::new(None);
             runtime.block_on(run_main(
                 || vec!["best-claw".to_string(), "unknown-subcommand".to_string()],
@@ -103,7 +109,10 @@ mod tests {
     #[test]
     fn run_from_args_pairing_approve_missing_code_returns_two() {
         with_temp_home("run-from-args-pairing-approve-missing", || {
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let code = runtime.block_on(run_from_args(vec![
                 "best-claw".to_string(),
                 "pairing".to_string(),
@@ -116,7 +125,10 @@ mod tests {
     #[test]
     fn run_from_args_unknown_command_returns_two() {
         with_temp_home("run-from-args", || {
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let code = runtime.block_on(run_from_args(vec![
                 "best-claw".to_string(),
                 "unknown-subcommand".to_string(),
@@ -128,7 +140,10 @@ mod tests {
     #[test]
     fn run_from_args_config_check_without_files_returns_two() {
         with_temp_home("run-from-args-config-check-missing", || {
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let code = runtime.block_on(run_from_args(vec![
                 "best-claw".to_string(),
                 "config".to_string(),
@@ -141,7 +156,10 @@ mod tests {
     #[test]
     fn run_from_args_pairing_list_without_files_returns_two() {
         with_temp_home("run-from-args-pairing-list-missing", || {
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let code = runtime.block_on(run_from_args(vec![
                 "best-claw".to_string(),
                 "pairing".to_string(),

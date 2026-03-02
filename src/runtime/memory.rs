@@ -687,6 +687,7 @@ impl MemoryStorePort for SqliteMemoryStore {
                 name: s.name.clone(),
                 version: s.version.clone(),
                 source: s.source.clone(),
+                inline_body: None,
             })
             .collect::<Vec<SkillDescriptor>>();
         SqliteMemoryStore::sync_skills_registry(self, &local)
@@ -1484,6 +1485,7 @@ mod tests {
             name: "calendar".to_string(),
             version: "1".to_string(),
             source: "profile/skills/calendar.md".to_string(),
+            inline_body: None,
         }];
         store
             .sync_skills_registry(&initial)
@@ -1512,6 +1514,7 @@ mod tests {
             name: "calendar".to_string(),
             version: "2".to_string(),
             source: "profile/skills/calendar-v2.md".to_string(),
+            inline_body: None,
         }];
         store
             .sync_skills_registry(&upgraded)

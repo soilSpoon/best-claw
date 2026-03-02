@@ -1,3 +1,4 @@
+pub mod builtin_skills;
 pub mod command;
 pub mod config_files;
 pub mod core;

@@ -136,7 +136,10 @@ impl<'a> RuntimeBuilder<'a> {
         let bootstrap =
             prepare_gateway_bootstrap(&config, &secrets, &log_tx).map_err(|err| (2, err))?;
 
-        let mut driver_config = DriverConfig::new(bootstrap.provider_name.clone());
+        let http_client = reqwest::Client::new();
+
+        let mut driver_config =
+            DriverConfig::new(bootstrap.provider_name.clone()).with_client(http_client.clone());
         if let Some(token) = bootstrap.oauth_access_token {
             driver_config = driver_config
                 .with_api_key(token)

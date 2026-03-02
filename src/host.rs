@@ -364,7 +364,10 @@ mod tests {
             write_test_config(&config_path, &pairing_path);
             write_test_secrets(&secrets_path, "bot-token");
 
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let (code, output) = runtime.block_on(execute_command(AppCommand::ConfigCheck));
             assert_eq!(code, 0);
             assert_eq!(output, "configuration is valid");
@@ -385,7 +388,10 @@ mod tests {
             )
             .expect("write pairing file");
 
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let (code, output) = runtime.block_on(execute_command(AppCommand::PairingList));
             assert_eq!(code, 0);
             assert_eq!(output, "code=ABC123 sender_id=42 chat_id=chat-42");
@@ -400,7 +406,10 @@ mod tests {
                 "pairing".to_string(),
                 "approve".to_string(),
             ];
-            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             let code = runtime.block_on(run(args));
             assert_eq!(code, 2);
         });
@@ -433,14 +442,14 @@ mod tests {
         assert_eq!(result, (2, "pairing code is required".to_string()));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn execute_command_tui_returns_success_and_output() {
         let (code, output) = execute_command(AppCommand::Tui).await;
         assert_eq!(code, 0);
         assert!(!output.trim().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn execute_command_pairing_approve_empty_returns_required_message() {
         let (code, output) = execute_command(AppCommand::PairingApprove("".into())).await;
         assert_eq!(code, 2);
