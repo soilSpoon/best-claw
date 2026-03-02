@@ -1,0 +1,21 @@
+---
+title: "Troubleshooting"
+description: "Common issues and quick fixes."
+---
+
+## `mint dev` says docs.json is missing
+
+Run the command from your docs project root where `docs.json` exists.
+
+## Config issues
+
+```bash
+cargo run -- config check
+```
+
+## Pairing not working
+
+```bash
+cargo run -- pairing list
+cargo run -- pairing approve <code>
+```

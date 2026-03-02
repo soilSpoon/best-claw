@@ -1,0 +1,26 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "name": "best-claw",
+  "theme": "mint",
+  "colors": {
+    "primary": "#10b981"
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Introduction",
+        "pages": ["index"]
+      },
+      {
+        "tab": "Guides",
+        "pages": [
+          "getting-started",
+          "configuration",
+          "commands",
+          "architecture",
+          "troubleshooting"
+        ]
+      }
+    ]
+  }
+}

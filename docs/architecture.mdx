@@ -1,0 +1,16 @@
+---
+title: "Architecture"
+description: "Core runtime and extension-based command handling model."
+---
+
+## Structure
+
+- `src/core`: runtime contracts and dispatch
+- `src/extensions`: command handlers
+- `src/domain.rs`: CLI parsing
+
+## Flow
+
+1. Parse CLI input to a core command.
+2. Dispatch command through `AppCore`.
+3. Extension handles command and emits events.
