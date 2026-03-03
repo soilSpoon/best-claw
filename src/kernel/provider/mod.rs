@@ -18,6 +18,8 @@ pub use types::{
 };
 
 use std::{net::IpAddr, sync::Arc};
+#[cfg(not(test))]
+use std::net::ToSocketAddrs;
 
 use reqwest::Url;
 
@@ -73,17 +75,34 @@ fn provider_defaults(provider: &str) -> Option<ProviderDefaults> {
     }
 }
 
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
 fn is_local_host(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
 
     match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        Ok(IpAddr::V6(v6)) => {
-            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
-        }
+        Ok(ip) => is_private_ip(ip),
         Err(_) => false,
+    }
+}
+
+fn provider_allowed_hosts(provider: &str) -> Option<&'static [&'static str]> {
+    match provider {
+        "openai" => Some(&["api.openai.com"]),
+        "groq" => Some(&["api.groq.com"]),
+        "deepseek" => Some(&["api.deepseek.com"]),
+        "together" => Some(&["api.together.xyz"]),
+        "mistral" => Some(&["api.mistral.ai"]),
+        "fireworks" => Some(&["api.fireworks.ai"]),
+        "openrouter" => Some(&["openrouter.ai"]),
+        _ => None,
     }
 }
 
@@ -112,6 +131,38 @@ fn enforce_https_and_ssrf(provider: &str, base_url: &str) -> Result<(), LlmError
         return Err(LlmError::InvalidBaseUrl(format!(
             "base_url for provider '{provider}' must not target localhost/private host '{host}'"
         )));
+    }
+
+    if provider != "ollama" {
+        if let Some(allowed_hosts) = provider_allowed_hosts(provider) {
+            if !allowed_hosts
+                .iter()
+                .any(|allowed| host.eq_ignore_ascii_case(allowed))
+            {
+                return Err(LlmError::InvalidBaseUrl(format!(
+                    "base_url host '{host}' is not allowlisted for provider '{provider}'"
+                )));
+            }
+        }
+    }
+
+    #[cfg(not(test))]
+    if provider != "ollama" {
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let addrs = (host.as_str(), port).to_socket_addrs().map_err(|err| {
+            LlmError::InvalidBaseUrl(format!(
+                "failed to resolve base_url host '{host}' for provider '{provider}': {err}"
+            ))
+        })?;
+
+        for addr in addrs {
+            if is_private_ip(addr.ip()) {
+                return Err(LlmError::InvalidBaseUrl(format!(
+                    "base_url host '{host}' resolves to private/local address '{}' for provider '{provider}'",
+                    addr.ip()
+                )));
+            }
+        }
     }
 
     Ok(())
@@ -154,7 +205,8 @@ pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmErr
 
 #[cfg(test)]
 mod tests {
-    use super::{DriverConfig, LlmError, create_driver};
+    use super::{DriverConfig, LlmError, create_driver, is_private_ip};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -249,9 +301,30 @@ mod tests {
 
         let config = DriverConfig::new("openai")
             .with_api_key("explicit-key")
-            .with_base_url("https://example.com/v1");
+            .with_base_url("https://api.openai.com/v1");
         let driver = create_driver(&config).expect("driver should be created");
         assert_eq!(driver.provider_name(), "openai-compatible");
+    }
+
+    #[test]
+    fn create_driver_known_provider_rejects_unlisted_host() {
+        let config = DriverConfig::new("openai")
+            .with_api_key("explicit-key")
+            .with_base_url("https://example.com/v1");
+        let err = match create_driver(&config) {
+            Ok(_) => panic!("unlisted host should fail"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, LlmError::InvalidBaseUrl(message) if message.contains("not allowlisted")));
+    }
+
+    #[test]
+    fn create_driver_unknown_provider_https_host_is_ok() {
+        let config = DriverConfig::new("unknown-provider")
+            .with_api_key("explicit-key")
+            .with_base_url("https://example.com/v1");
+        let driver = create_driver(&config);
+        assert!(driver.is_ok());
     }
 
     #[test]
@@ -331,5 +404,27 @@ mod tests {
             let driver = create_driver(&DriverConfig::new(provider));
             assert!(driver.is_ok(), "provider should be supported: {provider}");
         }
+    }
+
+    #[test]
+    fn is_private_ip_classifies_private_and_local_addresses() {
+        assert!(is_private_ip(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))));
+        assert!(is_private_ip(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+        assert!(is_private_ip(IpAddr::V4(Ipv4Addr::new(169, 254, 0, 1))));
+        assert!(is_private_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(is_private_ip(IpAddr::V6(
+            "fc00::1".parse::<Ipv6Addr>().unwrap()
+        )));
+        assert!(is_private_ip(IpAddr::V6(
+            "fe80::1".parse::<Ipv6Addr>().unwrap()
+        )));
+    }
+
+    #[test]
+    fn is_private_ip_allows_public_addresses() {
+        assert!(!is_private_ip(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+        assert!(!is_private_ip(IpAddr::V6(
+            "2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap()
+        )));
     }
 }

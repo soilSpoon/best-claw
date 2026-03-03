@@ -1,9 +1,8 @@
 use crate::{
     core::{
-        gateway_control::GatewayControlCommand,
+        gateway_control::{GatewayControlCommand, parse_gateway_control_command},
         session::{Session, SessionKey, SessionStore},
     },
-    extensions::telegram_gateway::parse_gateway_control_command,
     kernel::{MemoryStorePort, ModelConfigPort, PairingControlPort, SecurityPolicyPort},
     runtime::{
         config_files::profile_dir_path, memory::resolve_context_window,
@@ -86,12 +85,6 @@ async fn handle_control_command(
     command: GatewayControlCommand,
     chat_id: &str,
 ) -> BasicGatewayControlResult {
-    if let Some(result) =
-        handle_basic_gateway_control(model_config, pairing_control, &command).await
-    {
-        return result;
-    }
-
     match command {
         GatewayControlCommand::Status => {
             let status = status_reply(model_config, memory_store, chat_id);
@@ -109,28 +102,33 @@ async fn handle_control_command(
                 reply,
             }
         }
-        _ => unreachable!("non-status/pending command should be handled by basic control handler"),
+        _ => handle_basic_gateway_control(model_config, pairing_control, &command).await,
     }
 }
 
 pub(crate) async fn run_runtime_control_command(
     model_config: &dyn ModelConfigPort,
     pairing_control: &dyn PairingControlPort,
-    command_text: &str,
-) -> Option<BasicGatewayControlResult> {
-    let command = parse_gateway_control_command(command_text)?;
+    command: GatewayControlCommand,
+) -> BasicGatewayControlResult {
     match command {
-        GatewayControlCommand::Status => Some(BasicGatewayControlResult {
+        GatewayControlCommand::Status => BasicGatewayControlResult {
             logs: vec!["status is available via telegram /status command".to_string()],
             reply: "status is available via telegram /status command".to_string(),
-        }),
+        },
         GatewayControlCommand::PendingList => {
             let reply = unified_pending_reply(model_config, pairing_control).await;
-            Some(BasicGatewayControlResult {
+            BasicGatewayControlResult {
                 logs: vec![reply.clone()],
                 reply,
-            })
+            }
         }
+        GatewayControlCommand::SkillsAddTemplate(_)
+        | GatewayControlCommand::SkillsPending
+        | GatewayControlCommand::SkillsApprove(_) => BasicGatewayControlResult {
+            logs: vec!["unsupported control command in gateway-core".to_string()],
+            reply: "unsupported control command in gateway-core".to_string(),
+        },
         _ => handle_basic_gateway_control(model_config, pairing_control, &command).await,
     }
 }
@@ -272,16 +270,13 @@ async fn unified_pending_reply(
     model_config: &dyn ModelConfigPort,
     pairing_control: &dyn PairingControlPort,
 ) -> String {
-    let pairing_reply = match handle_basic_gateway_control(
+    let pairing_reply = handle_basic_gateway_control(
         model_config,
         pairing_control,
         &GatewayControlCommand::PairingList,
     )
     .await
-    {
-        Some(result) => result.reply,
-        None => "pairing pending:\nNo pending telegram pairing requests.".to_string(),
-    };
+    .reply;
 
     let skills_lines = match load_skills_pending_lines() {
         Ok(value) => value,
@@ -467,12 +462,7 @@ pub(crate) async fn run_control_routing(
         });
     }
 
-    let should_persist_session = matches!(
-        control_command,
-        GatewayControlCommand::PairingList
-            | GatewayControlCommand::PairingApprove(_)
-            | GatewayControlCommand::AuthLogin
-    );
+    let should_persist_session = control_command.kind().is_session_mutating();
 
     let session_key = turn_session_key(turn);
     let mut session = if should_persist_session {

@@ -2,6 +2,7 @@ pub mod app;
 pub mod command;
 pub mod events;
 pub mod gateway_control;
+pub mod orchestration;
 pub mod pairing;
 pub mod profile;
 pub mod secure_actions;

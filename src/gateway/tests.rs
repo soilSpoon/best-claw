@@ -10,10 +10,6 @@ use crate::{
         profile::compose_profile_system_prompt, profile::compose_turn_input,
         session::InMemorySessionStore,
     },
-    kernel::{
-        Role,
-        conversation::{ConversationTurnResult, build_gateway_completion_request},
-    },
     gateway::{
         core::{
             load_profile_system_prompt, now_epoch_secs, read_gateway_startup_files,
@@ -26,6 +22,10 @@ use crate::{
         },
         process_bridge::map_tui_result_to_exit,
         run_gateway,
+    },
+    kernel::{
+        Role,
+        conversation::{ConversationTurnResult, build_gateway_completion_request},
     },
 };
 
@@ -460,8 +460,7 @@ fn process_bridge_map_tui_result_to_exit_covers_branches() {
 #[tokio::test(flavor = "current_thread")]
 async fn gateway_mod_run_gateway_core_path_is_callable() {
     let _home = TempHomeGuard::enter("gateway-mod-run-core-path");
-    let (code, message) =
-        crate::gateway::run_gateway_core(InMemorySessionStore::shared()).await;
+    let (code, message) = crate::gateway::run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("config.toml"));
 }

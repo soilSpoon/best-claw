@@ -17,6 +17,7 @@ use chacha20poly1305::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 use crate::{
     kernel::security::constant_time_eq_str,
@@ -32,7 +33,8 @@ const OPENAI_CODEX_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token"
 const OPENAI_CODEX_OAUTH_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 const OPENAI_CODEX_OAUTH_SCOPES: &str = "openid profile email offline_access";
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Zeroize)]
+#[zeroize(drop)]
 struct StoredToken {
     version: u8,
     provider: String,
@@ -42,7 +44,8 @@ struct StoredToken {
     expires_at_epoch_secs: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Zeroize)]
+#[zeroize(drop)]
 struct TokenResponse {
     access_token: Option<String>,
     refresh_token: Option<String>,
@@ -76,29 +79,38 @@ fn pkce_challenge(verifier: &str) -> String {
 }
 
 fn decode_key(key_base64: &str) -> Result<[u8; 32], String> {
-    let bytes = URL_SAFE_NO_PAD
+    let mut bytes = URL_SAFE_NO_PAD
         .decode(key_base64)
         .map_err(|err| format!("invalid token_store.key_base64: {err}"))?;
     if bytes.len() != 32 {
+        bytes.zeroize();
         return Err("token_store.key_base64 must decode to exactly 32 bytes".to_string());
     }
     let mut key = [0u8; 32];
     key.copy_from_slice(&bytes);
+    bytes.zeroize();
     Ok(key)
 }
 
 fn encrypt_token(token: &StoredToken, key_base64: &str) -> Result<String, String> {
-    let key = decode_key(key_base64)?;
+    let mut key = decode_key(key_base64)?;
     let cipher = XChaCha20Poly1305::new((&key).into());
 
     let nonce_bytes: [u8; 24] = rand::random();
     let nonce = XNonce::from(nonce_bytes);
 
-    let plaintext = serde_json::to_vec(token)
+    let mut plaintext = serde_json::to_vec(token)
         .map_err(|err| format!("failed serializing oauth token: {err}"))?;
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_ref())
-        .map_err(|err| format!("failed encrypting oauth token: {err}"))?;
+    let ciphertext = match cipher.encrypt(&nonce, plaintext.as_ref()) {
+        Ok(value) => value,
+        Err(err) => {
+            plaintext.zeroize();
+            key.zeroize();
+            return Err(format!("failed encrypting oauth token: {err}"));
+        }
+    };
+    plaintext.zeroize();
+    key.zeroize();
 
     let mut blob = Vec::with_capacity(24 + ciphertext.len());
     blob.extend_from_slice(&nonce_bytes);
@@ -127,16 +139,23 @@ fn decrypt_token(content: &str, key_base64: &str) -> Result<StoredToken, String>
     nonce_bytes.copy_from_slice(&payload[..24]);
     let ciphertext = &payload[24..];
 
-    let key = decode_key(key_base64)?;
+    let mut key = decode_key(key_base64)?;
     let cipher = XChaCha20Poly1305::new((&key).into());
     let nonce = XNonce::from(nonce_bytes);
 
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|err| format!("failed decrypting oauth token: {err}"))?;
+    let mut plaintext = match cipher.decrypt(&nonce, ciphertext) {
+        Ok(value) => value,
+        Err(err) => {
+            key.zeroize();
+            return Err(format!("failed decrypting oauth token: {err}"));
+        }
+    };
+    key.zeroize();
 
-    serde_json::from_slice::<StoredToken>(&plaintext)
-        .map_err(|err| format!("failed parsing oauth token payload: {err}"))
+    let parsed = serde_json::from_slice::<StoredToken>(&plaintext)
+        .map_err(|err| format!("failed parsing oauth token payload: {err}"));
+    plaintext.zeroize();
+    parsed
 }
 
 fn parse_authorization_input(input: &str) -> (String, Option<String>) {
@@ -507,7 +526,8 @@ fn build_stored_token(
     token_response: TokenResponse,
     now: u64,
 ) -> Result<StoredToken, String> {
-    let access_token = match token_response.access_token {
+    let mut token_response = token_response;
+    let access_token = match token_response.access_token.take() {
         Some(token) if !token.trim().is_empty() => token,
         _ => return Err("oauth token response missing access_token".to_string()),
     };
@@ -516,10 +536,11 @@ fn build_stored_token(
         version: 1,
         provider: config.codex.provider.clone(),
         access_token,
-        refresh_token: token_response.refresh_token,
+        refresh_token: token_response.refresh_token.take(),
         obtained_at_epoch_secs: now,
         expires_at_epoch_secs: token_response
             .expires_in
+            .take()
             .map(|value| now.saturating_add(value)),
     })
 }
@@ -628,7 +649,7 @@ pub(crate) fn resolve_oauth_access_token(
             token_path.display()
         )
     })?;
-    let stored = decrypt_token(&encrypted, &secrets.token_store.key_base64)?;
+    let mut stored = decrypt_token(&encrypted, &secrets.token_store.key_base64)?;
 
     if let Some(exp) = stored.expires_at_epoch_secs
         && now_epoch_secs().saturating_add(60) >= exp
@@ -640,7 +661,7 @@ pub(crate) fn resolve_oauth_access_token(
         return Err("stored oauth token is empty; run oauth login again".to_string());
     }
 
-    Ok(Some(stored.access_token))
+    Ok(Some(std::mem::take(&mut stored.access_token)))
 }
 
 pub(crate) async fn run_auth_login() -> (i32, String) {
@@ -839,6 +860,25 @@ mod tests {
         );
         assert!(!one.contains('='));
         assert!(!two.contains('='));
+    }
+
+    #[test]
+    fn stored_token_zeroize_wipes_access_and_refresh_bytes() {
+        let mut token = StoredToken {
+            version: 1,
+            provider: "openai".to_string(),
+            access_token: "access-secret".to_string(),
+            refresh_token: Some("refresh-secret".to_string()),
+            obtained_at_epoch_secs: 1,
+            expires_at_epoch_secs: Some(2),
+        };
+
+        token.zeroize();
+
+        assert!(token.access_token.as_bytes().iter().all(|b| *b == 0));
+        if let Some(refresh) = token.refresh_token.as_ref() {
+            assert!(refresh.as_bytes().iter().all(|b| *b == 0));
+        }
     }
 
     #[test]

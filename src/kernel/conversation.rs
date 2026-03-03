@@ -119,35 +119,35 @@ pub(crate) async fn handle_basic_gateway_control(
     model_config: &dyn ModelConfigPort,
     pairing_control: &dyn PairingControlPort,
     command: &GatewayControlCommand,
-) -> Option<BasicGatewayControlResult> {
+) -> BasicGatewayControlResult {
     match command {
         GatewayControlCommand::PairingList => {
             let message = match pairing_control.list_pending().await {
                 Ok(payload) => format!("pairing pending:\n{payload}"),
                 Err(err) => err,
             };
-            Some(BasicGatewayControlResult {
+            BasicGatewayControlResult {
                 logs: vec![message.clone()],
                 reply: message,
-            })
+            }
         }
         GatewayControlCommand::PairingApprove(code) => {
             let message = match pairing_control.approve(code).await {
                 Ok(message) => message,
                 Err(err) => err,
             };
-            Some(BasicGatewayControlResult {
+            BasicGatewayControlResult {
                 logs: vec![message.clone()],
                 reply: message,
-            })
+            }
         }
         GatewayControlCommand::ModelSet(next_model) => {
             model_config.update_model(next_model.clone());
             let message = format!("model switched to {next_model}");
-            Some(BasicGatewayControlResult {
+            BasicGatewayControlResult {
                 logs: vec![message.clone()],
                 reply: message,
-            })
+            }
         }
         GatewayControlCommand::AuthLogin => {
             let (code, mut lines) = run_auth_login_for_tui().await;
@@ -162,13 +162,15 @@ pub(crate) async fn handle_basic_gateway_control(
                     .cloned()
                     .unwrap_or_else(|| "oauth login failed".to_string())
             };
-            Some(BasicGatewayControlResult { logs: lines, reply })
+            BasicGatewayControlResult { logs: lines, reply }
         }
-        GatewayControlCommand::Status => None,
-        GatewayControlCommand::PendingList => None,
-        GatewayControlCommand::SkillsAddTemplate(_) => None,
-        GatewayControlCommand::SkillsPending => None,
-        GatewayControlCommand::SkillsApprove(_) => None,
+        GatewayControlCommand::Status
+        | GatewayControlCommand::PendingList
+        | GatewayControlCommand::SkillsAddTemplate(_)
+        | GatewayControlCommand::SkillsPending
+        | GatewayControlCommand::SkillsApprove(_) => {
+            unreachable!("non-basic command should not be routed to basic gateway control")
+        }
     }
 }
 

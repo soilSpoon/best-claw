@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use crate::{
     core::{
         app::{CommandOutput, ExtensionHandler, HandlerContext},
-        command::Command,
+        command::{Command, CommandKind},
         events::Event,
     },
     runtime::entry,
@@ -20,8 +20,8 @@ fn approved_sender_id_from_output(output: &str) -> Option<String> {
 
 #[async_trait]
 impl ExtensionHandler for PairingExtension {
-    fn handles(&self, command: &Command) -> bool {
-        matches!(command, Command::PairingList | Command::PairingApprove(_))
+    fn command_kinds(&self) -> &'static [CommandKind] {
+        &[CommandKind::PairingList, CommandKind::PairingApprove]
     }
 
     async fn handle(&self, command: Command, ctx: HandlerContext<'_>) -> CommandOutput {

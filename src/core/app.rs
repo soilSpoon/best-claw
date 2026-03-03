@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
 
 use crate::{
     core::{
-        command::Command,
+        command::{Command, CommandKind},
         events::EventBus,
         session::{InMemorySessionStore, SessionStore},
         state::CoreState,
@@ -26,7 +26,7 @@ pub struct HandlerContext<'a> {
 
 #[async_trait]
 pub trait ExtensionHandler: Send + Sync {
-    fn handles(&self, command: &Command) -> bool;
+    fn command_kinds(&self) -> &'static [CommandKind];
 
     async fn handle(&self, command: Command, ctx: HandlerContext<'_>) -> CommandOutput;
 }
@@ -36,15 +36,28 @@ pub struct AppCore {
     pub state: tokio::sync::Mutex<CoreState>,
     pub sessions: Arc<dyn SessionStore>,
     handlers: Vec<Arc<dyn ExtensionHandler>>,
+    handler_index: HashMap<CommandKind, usize>,
+}
+
+fn build_handler_index(handlers: &[Arc<dyn ExtensionHandler>]) -> HashMap<CommandKind, usize> {
+    let mut index = HashMap::new();
+    for (position, handler) in handlers.iter().enumerate() {
+        for kind in handler.command_kinds() {
+            index.entry(*kind).or_insert(position);
+        }
+    }
+    index
 }
 
 impl AppCore {
     pub fn new(handlers: Vec<Arc<dyn ExtensionHandler>>, sessions: Arc<dyn SessionStore>) -> Self {
+        let handler_index = build_handler_index(&handlers);
         Self {
             event_bus: EventBus::new(),
             state: tokio::sync::Mutex::new(CoreState::default()),
             sessions,
             handlers,
+            handler_index,
         }
     }
 }
@@ -56,19 +69,20 @@ impl AppCore {
             state.last_command = Some(command.clone());
         }
 
-        for handler in &self.handlers {
-            if handler.handles(&command) {
-                return handler
-                    .handle(
-                        command.clone(),
-                        HandlerContext {
-                            event_bus: &self.event_bus,
-                            state: &self.state,
-                            sessions: Arc::clone(&self.sessions),
-                        },
-                    )
-                    .await;
-            }
+        let command_kind = command.kind();
+        if let Some(position) = self.handler_index.get(&command_kind)
+            && let Some(handler) = self.handlers.get(*position)
+        {
+            return handler
+                .handle(
+                    command.clone(),
+                    HandlerContext {
+                        event_bus: &self.event_bus,
+                        state: &self.state,
+                        sessions: Arc::clone(&self.sessions),
+                    },
+                )
+                .await;
         }
 
         (1, format!("unhandled command: {command:?}"))
@@ -127,16 +141,20 @@ mod tests {
 
     use async_trait::async_trait;
 
-    use crate::core::{command::Command, events::Event, session::InMemorySessionStore};
+    use crate::core::{
+        command::{Command, CommandKind},
+        events::Event,
+        session::InMemorySessionStore,
+    };
 
-    use super::{AppBuilder, AppCore, CommandOutput, EventBus, ExtensionHandler, HandlerContext};
+    use super::{AppBuilder, AppCore, CommandOutput, ExtensionHandler, HandlerContext};
 
     struct TestHandler;
 
     #[async_trait]
     impl ExtensionHandler for TestHandler {
-        fn handles(&self, command: &Command) -> bool {
-            matches!(command, Command::AuthLogin)
+        fn command_kinds(&self) -> &'static [CommandKind] {
+            &[CommandKind::AuthLogin]
         }
 
         async fn handle(&self, _command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
@@ -146,12 +164,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn dispatch_routes_to_matching_extension_handler() {
-        let core = AppCore {
-            event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(crate::core::state::CoreState::default()),
-            sessions: InMemorySessionStore::shared(),
-            handlers: vec![Arc::new(TestHandler)],
-        };
+        let core = AppCore::new(vec![Arc::new(TestHandler)], InMemorySessionStore::shared());
 
         let result = core.dispatch(Command::AuthLogin).await;
         assert_eq!(result, (0, "handled".to_string()));
@@ -159,12 +172,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn dispatch_tracks_last_command_in_state() {
-        let core = AppCore {
-            event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(crate::core::state::CoreState::default()),
-            sessions: InMemorySessionStore::shared(),
-            handlers: vec![Arc::new(TestHandler)],
-        };
+        let core = AppCore::new(vec![Arc::new(TestHandler)], InMemorySessionStore::shared());
 
         let _ = core.dispatch(Command::AuthLogin).await;
 
@@ -192,12 +200,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn dispatch_returns_unhandled_when_no_handler_matches() {
-        let core = AppCore {
-            event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(crate::core::state::CoreState::default()),
-            sessions: InMemorySessionStore::shared(),
-            handlers: vec![],
-        };
+        let core = AppCore::new(vec![], InMemorySessionStore::shared());
 
         let result = core.dispatch(Command::ConfigCheck).await;
         assert_eq!(result, (1, "unhandled command: ConfigCheck".to_string()));
@@ -209,8 +212,8 @@ mod tests {
 
     #[async_trait]
     impl ExtensionHandler for FirstMatchHandler {
-        fn handles(&self, command: &Command) -> bool {
-            matches!(command, Command::AuthLogin)
+        fn command_kinds(&self) -> &'static [CommandKind] {
+            &[CommandKind::AuthLogin]
         }
 
         async fn handle(&self, _command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
@@ -225,8 +228,8 @@ mod tests {
 
     #[async_trait]
     impl ExtensionHandler for SecondMatchHandler {
-        fn handles(&self, command: &Command) -> bool {
-            matches!(command, Command::AuthLogin)
+        fn command_kinds(&self) -> &'static [CommandKind] {
+            &[CommandKind::AuthLogin]
         }
 
         async fn handle(&self, _command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
@@ -238,11 +241,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn dispatch_uses_first_matching_handler_only() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let core = AppCore {
-            event_bus: EventBus::new(),
-            state: tokio::sync::Mutex::new(crate::core::state::CoreState::default()),
-            sessions: InMemorySessionStore::shared(),
-            handlers: vec![
+        let core = AppCore::new(
+            vec![
                 Arc::new(FirstMatchHandler {
                     calls: Arc::clone(&calls),
                 }),
@@ -250,7 +250,8 @@ mod tests {
                     calls: Arc::clone(&calls),
                 }),
             ],
-        };
+            InMemorySessionStore::shared(),
+        );
 
         let result = core.dispatch(Command::AuthLogin).await;
         assert_eq!(result, (0, "first".to_string()));

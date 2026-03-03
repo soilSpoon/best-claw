@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use crate::{
     core::{
         app::{CommandOutput, ExtensionHandler, HandlerContext},
-        command::Command,
+        command::{Command, CommandKind},
     },
     runtime::entry,
 };
@@ -12,8 +12,8 @@ pub struct TuiExtension;
 
 #[async_trait]
 impl ExtensionHandler for TuiExtension {
-    fn handles(&self, command: &Command) -> bool {
-        matches!(command, Command::Tui)
+    fn command_kinds(&self) -> &'static [CommandKind] {
+        &[CommandKind::Tui]
     }
 
     async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {

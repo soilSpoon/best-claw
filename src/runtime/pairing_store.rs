@@ -124,8 +124,7 @@ mod tests {
     };
 
     use crate::{
-        core::pairing::PAIRING_PENDING_TTL_SECS,
-        runtime::config_files::write_secret_file,
+        core::pairing::PAIRING_PENDING_TTL_SECS, runtime::config_files::write_secret_file,
     };
 
     use super::{approve_pairing_code, get_or_create_pending_pairing_code, load_pairing_file};
@@ -213,8 +212,8 @@ mod tests {
         )
         .expect("write initial file");
 
-        let new_code =
-            get_or_create_pending_pairing_code(&path, 101, "chat-new").expect("create replacement code");
+        let new_code = get_or_create_pending_pairing_code(&path, 101, "chat-new")
+            .expect("create replacement code");
         assert_ne!(new_code, "OLDCODE");
 
         let payload = load_pairing_file(&path).expect("reload pairing file");
@@ -251,4 +250,3 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 }
-

@@ -23,11 +23,20 @@ pub(crate) struct TelegramPendingPairing {
     pub created_at_epoch_secs: u64,
 }
 
-pub(crate) fn is_pending_pairing_expired(entry: &TelegramPendingPairing, now_epoch_secs: u64) -> bool {
-    now_epoch_secs >= entry.created_at_epoch_secs.saturating_add(PAIRING_PENDING_TTL_SECS)
+pub(crate) fn is_pending_pairing_expired(
+    entry: &TelegramPendingPairing,
+    now_epoch_secs: u64,
+) -> bool {
+    now_epoch_secs
+        >= entry
+            .created_at_epoch_secs
+            .saturating_add(PAIRING_PENDING_TTL_SECS)
 }
 
-pub(crate) fn prune_expired_pending_pairings(payload: &mut PairingFile, now_epoch_secs: u64) -> bool {
+pub(crate) fn prune_expired_pending_pairings(
+    payload: &mut PairingFile,
+    now_epoch_secs: u64,
+) -> bool {
     let before = payload.telegram.pending.len();
     payload
         .telegram

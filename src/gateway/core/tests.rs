@@ -25,13 +25,13 @@ use crate::core::session::{InMemorySessionStore, SessionKey};
 use crate::kernel::provider::{StopReason, StreamResult, TokenUsage};
 use crate::{
     extensions::skill_tools::SkillToolRegistry,
+    gateway::formatting::format_unknown_control_command,
     kernel::{
         AccessDecision, CompletionRequest, CompletionResponse, LlmDriver, LlmError,
         MemoryStorePort, ModelConfigPort, PairingControlPort, SecurityPolicyPort, StreamEvent,
         SystemPromptPort, ToolRegistryPort, ToolSpec, ToolsPayload,
         conversation::{ConversationKernel, ConversationTurn, GatewayControlPort},
     },
-    gateway::formatting::format_unknown_control_command,
     runtime::{memory::SqliteMemoryStore, skills::SkillDescriptor},
 };
 
@@ -1065,6 +1065,20 @@ async fn handle_control_command_core_unknown_returns_unknown_log() {
     );
     let logs = handle_control_command_core(&runtime, "wat").await;
     assert_eq!(logs, vec![format_unknown_control_command("wat")]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn handle_control_command_core_skills_command_is_explicitly_unsupported() {
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        unique_temp_path("handler-core-skills-unsupported"),
+        "pairing",
+    );
+    let logs = handle_control_command_core(&runtime, "skills pending").await;
+    assert_eq!(
+        logs,
+        vec!["unsupported control command in gateway-core".to_string()]
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

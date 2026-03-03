@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use crate::{
     core::{
         app::{CommandOutput, ExtensionHandler, HandlerContext},
-        command::Command,
+        command::{Command, CommandKind},
     },
     runtime::entry,
 };
@@ -12,8 +12,8 @@ pub struct OnboardExtension;
 
 #[async_trait]
 impl ExtensionHandler for OnboardExtension {
-    fn handles(&self, command: &Command) -> bool {
-        matches!(command, Command::Onboard)
+    fn command_kinds(&self) -> &'static [CommandKind] {
+        &[CommandKind::Onboard]
     }
 
     async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {
@@ -26,15 +26,16 @@ impl ExtensionHandler for OnboardExtension {
 
 #[cfg(test)]
 mod tests {
-    use crate::core::{events::EventBus, session::InMemorySessionStore, state::CoreState};
+    use crate::core::{
+        command::CommandKind, events::EventBus, session::InMemorySessionStore, state::CoreState,
+    };
 
     use super::*;
 
     #[test]
-    fn handles_only_onboard() {
+    fn declares_only_onboard_kind() {
         let extension = OnboardExtension;
-        assert!(extension.handles(&Command::Onboard));
-        assert!(!extension.handles(&Command::AuthLogin));
+        assert_eq!(extension.command_kinds(), &[CommandKind::Onboard]);
     }
 
     #[tokio::test(flavor = "current_thread")]

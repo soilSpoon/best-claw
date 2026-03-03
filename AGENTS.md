@@ -5,6 +5,28 @@
 - Format/lint: `cargo fmt --all`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`.
 - Run app: `cargo run` (default TUI screen), `cargo run -- onboard`, `cargo run -- config check`, `cargo run -- pairing list`, `cargo run -- pairing approve <code>`, `cargo run -- gateway`.
 
+## Security release gate (for contributors)
+
+Run before merge/release:
+
+- [ ] `./scripts/security_gate.sh` (canonical)
+- [ ] `cargo fmt --all -- --check`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] `cargo build --release`
+- [ ] `cargo test`
+
+Code-level checks:
+
+- [ ] OAuth/auth changes: keep constant-time state compare and related tests.
+- [ ] Pairing/DM policy changes: cover pending TTL, approval behavior, DM enforcement.
+- [ ] Network/gateway changes: update SECURITY.md inventory and boundary tests.
+- [ ] Sensitive file handling changes: preserve 0600 behavior on Unix and avoid secret logging.
+
+Documentation checks:
+
+- [ ] Update SECURITY.md when trust boundaries or network surface changes.
+- [ ] Keep README.md and AGENTS.md operational examples in sync.
+
 ## Current architecture (simplified)
 
 - Single crate entry: `src/lib.rs` + `src/main.rs`.
@@ -59,6 +81,16 @@ If needed later, these can be introduced deliberately with explicit scope, inter
 - Treat local config/secrets as sensitive: never log raw secrets.
 - Fail safely for missing/corrupt state files; avoid panic-based behavior for recoverable states.
 - Keep external service usage explicit and auditable.
+
+## Network inventory changes (contributor checklist)
+
+When adding/modifying listeners or outbound calls:
+
+- [ ] Update the corresponding entry in SECURITY.md network inventory.
+- [ ] Document bind/protocol/auth boundary for listeners.
+- [ ] Document destination/purpose/scheme policy for outbound calls.
+- [ ] Add boundary/scheme tests.
+- [ ] Re-run the security release gate.
 
 ## Working style
 

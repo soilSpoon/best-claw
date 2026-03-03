@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use crate::{
     core::{
         app::{CommandOutput, ExtensionHandler, HandlerContext},
-        command::Command,
+        command::{Command, CommandKind},
     },
     kernel::{ToolRegistryPort, ToolSpec, ToolsPayload},
     runtime::{entry, skills::SkillDescriptor, skills_registry::search_registry_skills},
@@ -187,18 +187,17 @@ pub struct SkillsExtension;
 
 #[async_trait]
 impl ExtensionHandler for SkillsExtension {
-    fn handles(&self, command: &Command) -> bool {
-        matches!(
-            command,
-            Command::SkillsList { .. }
-                | Command::SkillsFind { .. }
-                | Command::SkillsAdd { .. }
-                | Command::SkillsPending
-                | Command::SkillsApprove { .. }
-                | Command::SkillsRemove { .. }
-                | Command::SkillsShow { .. }
-                | Command::SkillsUpdate { .. }
-        )
+    fn command_kinds(&self) -> &'static [CommandKind] {
+        &[
+            CommandKind::SkillsList,
+            CommandKind::SkillsFind,
+            CommandKind::SkillsAdd,
+            CommandKind::SkillsPending,
+            CommandKind::SkillsApprove,
+            CommandKind::SkillsRemove,
+            CommandKind::SkillsShow,
+            CommandKind::SkillsUpdate,
+        ]
     }
 
     async fn handle(&self, command: Command, _ctx: HandlerContext<'_>) -> CommandOutput {

@@ -1,6 +1,6 @@
 use crate::{
-    domain::parse_command,
-    runtime::{config_files::seed_profile_files_if_missing, entry},
+    core::app::AppBuilder, domain::parse_command,
+    runtime::config_files::seed_profile_files_if_missing,
 };
 
 pub async fn run(args: Vec<String>) -> i32 {
@@ -16,7 +16,7 @@ pub async fn run(args: Vec<String>) -> i32 {
         }
     };
 
-    let (code, output) = entry::execute_command(command).await;
+    let (code, output) = AppBuilder::new().build().dispatch(command).await;
     println!("{output}");
     code
 }
@@ -32,7 +32,7 @@ mod tests {
 
     use super::run;
     use crate::{
-        core::pairing::PairingFile,
+        core::{app::AppBuilder, pairing::PairingFile},
         domain::AppCommand,
         runtime::{
             config_files::{
@@ -41,8 +41,8 @@ mod tests {
                 default_config_path, default_pairing_store_path, default_secrets_path,
             },
             entry::{
-                execute_command, render_pairing_approve_result, run_config_check,
-                run_pairing_approve, run_pairing_list, validate_config,
+                render_pairing_approve_result, run_config_check, run_pairing_approve,
+                run_pairing_list, validate_config,
             },
         },
     };
@@ -368,7 +368,8 @@ mod tests {
                 .enable_all()
                 .build()
                 .expect("runtime");
-            let (code, output) = runtime.block_on(execute_command(AppCommand::ConfigCheck));
+            let (code, output) =
+                runtime.block_on(AppBuilder::new().build().dispatch(AppCommand::ConfigCheck));
             assert_eq!(code, 0);
             assert_eq!(output, "configuration is valid");
         });
@@ -392,7 +393,8 @@ mod tests {
                 .enable_all()
                 .build()
                 .expect("runtime");
-            let (code, output) = runtime.block_on(execute_command(AppCommand::PairingList));
+            let (code, output) =
+                runtime.block_on(AppBuilder::new().build().dispatch(AppCommand::PairingList));
             assert_eq!(code, 0);
             assert_eq!(output, "code=ABC123 sender_id=42 chat_id=chat-42");
         });
@@ -447,14 +449,17 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn execute_command_tui_returns_success_and_output() {
-        let (code, output) = execute_command(AppCommand::Tui).await;
+        let (code, output) = AppBuilder::new().build().dispatch(AppCommand::Tui).await;
         assert_eq!(code, 0);
         assert!(!output.trim().is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn execute_command_pairing_approve_empty_returns_required_message() {
-        let (code, output) = execute_command(AppCommand::PairingApprove("".into())).await;
+        let (code, output) = AppBuilder::new()
+            .build()
+            .dispatch(AppCommand::PairingApprove("".into()))
+            .await;
         assert_eq!(code, 2);
         assert_eq!(output, "pairing code is required");
     }

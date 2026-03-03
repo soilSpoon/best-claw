@@ -7,11 +7,11 @@ use std::{
 use async_trait::async_trait;
 
 use crate::{
-    core::session::SessionStore,
+    core::{gateway_control::parse_gateway_control_command, session::SessionStore},
+    gateway::formatting::format_unknown_control_command,
     kernel::conversation::{
         ConversationKernel, GatewayControlPort, pre_turn_pipeline::run_runtime_control_command,
     },
-    gateway::formatting::format_unknown_control_command,
 };
 
 use super::{
@@ -32,17 +32,19 @@ impl DefaultGatewayControlHandler {
 
 pub(super) async fn handle_control_command_core(
     runtime: &crate::runtime::gateway_context::GatewayRuntimeContext,
-    command: &str,
+    command_text: &str,
 ) -> Vec<String> {
-    match run_runtime_control_command(
-        runtime.model_config.as_ref(),
-        runtime.pairing_control.as_ref(),
-        command,
-    )
-    .await
-    {
-        Some(result) => result.logs,
-        None => vec![format_unknown_control_command(command)],
+    match parse_gateway_control_command(command_text) {
+        Some(command) => {
+            run_runtime_control_command(
+                runtime.model_config.as_ref(),
+                runtime.pairing_control.as_ref(),
+                command,
+            )
+            .await
+            .logs
+        }
+        None => vec![format_unknown_control_command(command_text)],
     }
 }
 
