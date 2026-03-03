@@ -3,7 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-
 use crate::{
     core::secure_actions::{SecureGatewayAction, SecureGatewayActionFile, SecureGatewayActionKind},
     runtime::config_files::write_secret_file,

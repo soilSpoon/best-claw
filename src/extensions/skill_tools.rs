@@ -3,14 +3,12 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 
 use crate::{
-    kernel::{ToolRegistryPort, ToolSpec, ToolsPayload},
-    runtime::{
+    core::{
+        app::{CommandOutput, ExtensionHandler, HandlerContext},
         command::Command,
-        core::{CommandOutput, ExtensionHandler, HandlerContext},
-        entry,
-        skills::SkillDescriptor,
-        skills_registry::search_registry_skills,
     },
+    kernel::{ToolRegistryPort, ToolSpec, ToolsPayload},
+    runtime::{entry, skills::SkillDescriptor, skills_registry::search_registry_skills},
 };
 
 enum SkillToolHandler {

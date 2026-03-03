@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 
 use crate::{
-    core::gateway_control::GatewayControlCommand,
-    runtime::{
+    core::{
+        app::{CommandOutput, ExtensionHandler, HandlerContext},
         command::Command,
-        core::{CommandOutput, ExtensionHandler, HandlerContext},
-        entry,
         events::Event,
+        gateway_control::GatewayControlCommand,
     },
+    runtime::entry,
 };
 
 pub struct TelegramGatewayExtension;
@@ -43,6 +43,10 @@ pub(crate) fn parse_gateway_control_command(text: &str) -> Option<GatewayControl
 
     if trimmed == "/status" || trimmed == "status" {
         return Some(GatewayControlCommand::Status);
+    }
+
+    if trimmed == "/pending list" || trimmed == "pending list" {
+        return Some(GatewayControlCommand::PendingList);
     }
 
     for prefix in ["/skills add-template ", "skills add-template "] {
@@ -101,15 +105,13 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use crate::{
-        core::{
-            gateway_control::GatewayControlCommand, session::InMemorySessionStore, state::CoreState,
-        },
-        runtime::{
-            command::Command,
-            core::{ExtensionHandler, HandlerContext},
-            events::{Event, EventBus},
-        },
+    use crate::core::{
+        app::{ExtensionHandler, HandlerContext},
+        command::Command,
+        events::{Event, EventBus},
+        gateway_control::GatewayControlCommand,
+        session::InMemorySessionStore,
+        state::CoreState,
     };
 
     use super::{TelegramGatewayExtension, parse_gateway_control_command};
@@ -157,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_model_auth_status_commands() {
+    fn parses_model_auth_status_and_pending_commands() {
         assert_eq!(
             parse_gateway_control_command("/model set gpt-5"),
             Some(GatewayControlCommand::ModelSet("gpt-5".to_string()))
@@ -169,6 +171,10 @@ mod tests {
         assert_eq!(
             parse_gateway_control_command("status"),
             Some(GatewayControlCommand::Status)
+        );
+        assert_eq!(
+            parse_gateway_control_command("/pending list"),
+            Some(GatewayControlCommand::PendingList)
         );
     }
 

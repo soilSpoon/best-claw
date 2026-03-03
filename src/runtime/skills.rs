@@ -127,7 +127,8 @@ mod tests {
         let dir = temp_dir("all_skills_override");
         let skills_dir = dir.join("skills");
         fs::create_dir_all(&skills_dir).expect("create skills dir");
-        fs::write(skills_dir.join("planner.md"), "# local planner").expect("write planner override");
+        fs::write(skills_dir.join("planner.md"), "# local planner")
+            .expect("write planner override");
 
         let loaded = load_all_skills(&dir).expect("load all skills");
         let planner = loaded

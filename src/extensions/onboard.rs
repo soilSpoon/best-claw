@@ -1,9 +1,11 @@
 use async_trait::async_trait;
 
-use crate::runtime::{
-    command::Command,
-    core::{CommandOutput, ExtensionHandler, HandlerContext},
-    entry,
+use crate::{
+    core::{
+        app::{CommandOutput, ExtensionHandler, HandlerContext},
+        command::Command,
+    },
+    runtime::entry,
 };
 
 pub struct OnboardExtension;
@@ -24,10 +26,7 @@ impl ExtensionHandler for OnboardExtension {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        core::{session::InMemorySessionStore, state::CoreState},
-        runtime::events::EventBus,
-    };
+    use crate::core::{events::EventBus, session::InMemorySessionStore, state::CoreState};
 
     use super::*;
 

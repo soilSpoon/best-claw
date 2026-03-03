@@ -178,6 +178,9 @@ impl AppState {
             if line.message.contains("pairing")
                 || line.message.contains("code=")
                 || line.message.contains("Approved telegram sender")
+                || line.message.contains("skills")
+                || line.message.contains("pending approvals")
+                || line.message.contains("no pending security approvals")
             {
                 tail.push_back(format!("[{}] {}", line.time_hms, line.message));
                 while tail.len() > max {
@@ -216,7 +219,7 @@ impl AppState {
         out.push_str(&format!("status: {}\n", self.status));
         out.push_str("keys: q quit | : command\n");
         out.push_str(
-            "commands: pairing list | pairing approve <code> | model set <name> | auth\n\n",
+            "commands: pending list | pairing list | pairing approve <code> | skills pending | skills approve <code> | model set <name> | auth\n\n",
         );
         out.push_str("logs:\n");
         for line in self.latest_event_lines(20) {

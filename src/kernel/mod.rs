@@ -3,7 +3,6 @@
 pub mod channel;
 pub mod conversation;
 pub mod provider;
-pub mod registry;
 pub mod security;
 
 pub use channel::TelegramChannelPort;

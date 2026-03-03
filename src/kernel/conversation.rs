@@ -165,6 +165,7 @@ pub(crate) async fn handle_basic_gateway_control(
             Some(BasicGatewayControlResult { logs: lines, reply })
         }
         GatewayControlCommand::Status => None,
+        GatewayControlCommand::PendingList => None,
         GatewayControlCommand::SkillsAddTemplate(_) => None,
         GatewayControlCommand::SkillsPending => None,
         GatewayControlCommand::SkillsApprove(_) => None,

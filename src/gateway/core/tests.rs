@@ -31,10 +31,8 @@ use crate::{
         SystemPromptPort, ToolRegistryPort, ToolSpec, ToolsPayload,
         conversation::{ConversationKernel, ConversationTurn, GatewayControlPort},
     },
-    runtime::{
-        gateway::formatting::format_unknown_control_command, memory::SqliteMemoryStore,
-        skills::SkillDescriptor,
-    },
+    gateway::formatting::format_unknown_control_command,
+    runtime::{memory::SqliteMemoryStore, skills::SkillDescriptor},
 };
 
 fn unique_temp_path(name: &str) -> PathBuf {
@@ -1015,10 +1013,9 @@ fn skill_tool_registry_uses_inline_body_when_present() {
     }];
 
     let registry = SkillToolRegistry::from_skills(&skills);
-    let result: serde_json::Value = serde_json::from_str(&registry.execute_skill_call(
-        "skill_planner",
-        &serde_json::json!({ "input": "plan" }),
-    ))
+    let result: serde_json::Value = serde_json::from_str(
+        &registry.execute_skill_call("skill_planner", &serde_json::json!({ "input": "plan" })),
+    )
     .expect("inline call json");
 
     assert_eq!(result["ok"], true);
@@ -1083,6 +1080,20 @@ async fn default_control_handler_status_returns_status_log() {
         logs,
         vec!["status is available via telegram /status command".to_string()]
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn default_control_handler_pending_list_returns_unified_pending_log() {
+    let runtime = runtime_context(
+        "gpt-4.1-mini",
+        unique_temp_path("handler-pending-list"),
+        "pairing",
+    );
+    let handler = DefaultGatewayControlHandler::new(runtime);
+    let logs = GatewayControlPort::handle_control_command(&handler, "pending list").await;
+    assert_eq!(logs.len(), 1);
+    assert!(logs[0].starts_with("pending approvals:\n[pairing] pairing pending:"));
+    assert!(logs[0].contains("[skills] no pending security approvals"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1177,7 +1188,11 @@ async fn conversation_kernel_handles_status_control_without_memory() {
     );
     let result = kernel.handle_turn(turn("/status")).await;
     assert!(!result.blocked);
-    assert_eq!(result.reply.as_deref(), Some("memory is disabled"));
+    let reply = result.reply.as_deref().unwrap_or_default();
+    assert!(
+        reply.starts_with("memory is disabled\n\npending approvals:\n[pairing] pairing pending:")
+    );
+    assert!(reply.contains("[skills] no pending security approvals"));
     assert!(result.logs.is_empty());
 }
 
@@ -1342,6 +1357,8 @@ async fn conversation_kernel_status_with_memory_store_enabled() {
     let reply = result.reply.expect("status reply");
     assert!(reply.starts_with("status\nthread=tg:chat:chat-1\n"));
     assert!(reply.contains("total_tokens="));
+    assert!(reply.contains("\npending approvals:\n[pairing] pairing pending:"));
+    assert!(reply.contains("[skills] no pending security approvals"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1523,7 +1540,7 @@ async fn default_control_handler_pairing_approve_success_with_real_file() {
     write_gateway_secrets(&secrets_path, "test-bot-token");
     fs::write(
         &pairing_path,
-        "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 1\n",
+        "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 4102444800\n",
     )
     .expect("write pairing file");
 
@@ -1801,7 +1818,7 @@ async fn conversation_kernel_handles_pairing_approve_control() {
     write_gateway_secrets(&secrets_path, "test-bot-token");
     fs::write(
         &pairing_path,
-        "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 1\n",
+        "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 4102444800\n",
     )
     .expect("write pairing file");
 

@@ -170,7 +170,10 @@ fn build_search_url(query: &str, limit: u32) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-async fn fetch_registry_results_async(query: &str, limit: u32) -> Result<Vec<RegistrySkill>, String> {
+async fn fetch_registry_results_async(
+    query: &str,
+    limit: u32,
+) -> Result<Vec<RegistrySkill>, String> {
     let url = build_search_url(query, limit)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))

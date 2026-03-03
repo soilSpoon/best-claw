@@ -3,8 +3,17 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::{
-    core::{session::SessionStore, state::CoreState},
-    runtime::{command::Command, events::EventBus},
+    core::{
+        command::Command,
+        events::EventBus,
+        session::{InMemorySessionStore, SessionStore},
+        state::CoreState,
+    },
+    extensions::{
+        auth::AuthExtension, config::ConfigExtension, onboard::OnboardExtension,
+        pairing::PairingExtension, skill_tools::SkillsExtension,
+        telegram_gateway::TelegramGatewayExtension, tui::TuiExtension,
+    },
 };
 
 pub type CommandOutput = (i32, String);
@@ -66,18 +75,61 @@ impl AppCore {
     }
 }
 
+pub struct AppBuilder {
+    handlers: Vec<Arc<dyn ExtensionHandler>>,
+    sessions: Arc<dyn SessionStore>,
+}
+
+impl AppBuilder {
+    pub fn new() -> Self {
+        Self {
+            handlers: default_handlers(),
+            sessions: InMemorySessionStore::shared(),
+        }
+    }
+
+    pub fn with_handlers(mut self, handlers: Vec<Arc<dyn ExtensionHandler>>) -> Self {
+        self.handlers = handlers;
+        self
+    }
+
+    pub fn with_sessions(mut self, sessions: Arc<dyn SessionStore>) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    pub fn build(self) -> AppCore {
+        AppCore::new(self.handlers, self.sessions)
+    }
+}
+
+impl Default for AppBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn default_handlers() -> Vec<Arc<dyn ExtensionHandler>> {
+    vec![
+        Arc::new(AuthExtension),
+        Arc::new(ConfigExtension),
+        Arc::new(OnboardExtension),
+        Arc::new(PairingExtension),
+        Arc::new(TelegramGatewayExtension),
+        Arc::new(TuiExtension),
+        Arc::new(SkillsExtension),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
 
-    use crate::{
-        core::session::InMemorySessionStore,
-        runtime::{command::Command, events::Event},
-    };
+    use crate::core::{command::Command, events::Event, session::InMemorySessionStore};
 
-    use super::{AppCore, CommandOutput, EventBus, ExtensionHandler, HandlerContext};
+    use super::{AppBuilder, AppCore, CommandOutput, EventBus, ExtensionHandler, HandlerContext};
 
     struct TestHandler;
 
@@ -203,5 +255,12 @@ mod tests {
         let result = core.dispatch(Command::AuthLogin).await;
         assert_eq!(result, (0, "first".to_string()));
         assert_eq!(*calls.lock().expect("calls lock"), vec!["first"]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn app_builder_builds_dispatchable_core() {
+        let core = AppBuilder::new().build();
+        let result = core.dispatch(Command::Tui).await;
+        assert_eq!(result.0, 0);
     }
 }

@@ -4,6 +4,7 @@ pub mod extensions;
 pub mod host;
 pub mod kernel;
 pub mod runtime;
+pub mod gateway;
 pub mod tui;
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use crate::{
     kernel::conversation::{
         ConversationKernel, GatewayControlPort, pre_turn_pipeline::run_runtime_control_command,
     },
-    runtime::gateway::formatting::format_unknown_control_command,
+    gateway::formatting::format_unknown_control_command,
 };
 
 use super::{

@@ -368,9 +368,9 @@ mod tests {
         };
 
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create runtime");
+            .enable_all()
+            .build()
+            .expect("create runtime");
         let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
 
         let config_path = home.join(".best-claw/config.toml");
@@ -406,9 +406,9 @@ mod tests {
         };
 
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create runtime");
+            .enable_all()
+            .build()
+            .expect("create runtime");
         let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
         teardown_temp_home(home, previous, lock);
 
@@ -433,9 +433,9 @@ mod tests {
         let mut auth_fn = || std::future::ready((9, "oauth failed".to_string()));
 
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create runtime");
+            .enable_all()
+            .build()
+            .expect("create runtime");
         let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
         teardown_temp_home(home, previous, lock);
 
@@ -463,9 +463,9 @@ mod tests {
         };
 
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create runtime");
+            .enable_all()
+            .build()
+            .expect("create runtime");
         let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
         teardown_temp_home(home, previous, lock);
 
@@ -492,9 +492,9 @@ mod tests {
         };
 
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create runtime");
+            .enable_all()
+            .build()
+            .expect("create runtime");
         let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
 
         let config_path = home.join(".best-claw/config.toml");
@@ -529,9 +529,9 @@ mod tests {
         };
 
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create runtime");
+            .enable_all()
+            .build()
+            .expect("create runtime");
         let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
 
         let config_path = home.join(".best-claw/config.toml");
@@ -562,9 +562,9 @@ mod tests {
         };
 
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create runtime");
+            .enable_all()
+            .build()
+            .expect("create runtime");
         let result = runtime.block_on(run_onboard_with(&mut prompt_fn, &mut auth_fn));
 
         let config_path = home.join(".best-claw/config.toml");

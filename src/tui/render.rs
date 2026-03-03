@@ -60,7 +60,7 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
         Block::default()
             .borders(Borders::ALL)
             .border_style(pane_style(state.focus == FocusPane::Pairing))
-            .title("Pairing"),
+            .title("Pending approvals"),
     );
     frame.render_widget(pairing, cols[0]);
 
@@ -91,7 +91,7 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
     frame.render_widget(events, right[1]);
 
     let help = Line::from(
-        "q quit  |  : command  |  Tab focus  |  r refresh resources  |  pairing list  |  pairing approve <code>  |  model set <name>  |  auth",
+        "q quit  |  : command  |  Tab focus  |  r refresh resources  |  pending list  |  pairing list  |  pairing approve <code>  |  skills pending  |  skills approve <code>  |  model set <name>  |  auth",
     )
     .fg(Color::DarkGray);
     frame.render_widget(Paragraph::new(help), rows[2]);

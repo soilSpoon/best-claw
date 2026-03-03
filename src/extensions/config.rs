@@ -1,9 +1,11 @@
 use async_trait::async_trait;
 
-use crate::runtime::{
-    command::Command,
-    core::{CommandOutput, ExtensionHandler, HandlerContext},
-    entry,
+use crate::{
+    core::{
+        app::{CommandOutput, ExtensionHandler, HandlerContext},
+        command::Command,
+    },
+    runtime::entry,
 };
 
 pub struct ConfigExtension;

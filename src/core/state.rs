@@ -1,4 +1,4 @@
-use crate::runtime::command::Command;
+use crate::core::command::Command;
 
 #[derive(Debug, Clone, Default)]
 pub struct CoreState {

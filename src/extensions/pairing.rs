@@ -1,10 +1,12 @@
 use async_trait::async_trait;
 
-use crate::runtime::{
-    command::Command,
-    core::{CommandOutput, ExtensionHandler, HandlerContext},
-    entry,
-    events::Event,
+use crate::{
+    core::{
+        app::{CommandOutput, ExtensionHandler, HandlerContext},
+        command::Command,
+        events::Event,
+    },
+    runtime::entry,
 };
 
 pub struct PairingExtension;
@@ -50,13 +52,12 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use crate::{
-        core::{session::InMemorySessionStore, state::CoreState},
-        runtime::{
-            command::Command,
-            core::{ExtensionHandler, HandlerContext},
-            events::{Event, EventBus},
-        },
+    use crate::core::{
+        app::{ExtensionHandler, HandlerContext},
+        command::Command,
+        events::{Event, EventBus},
+        session::InMemorySessionStore,
+        state::CoreState,
     };
 
     use super::{PairingExtension, approved_sender_id_from_output};
@@ -131,7 +132,7 @@ mod tests {
             write_test_config(&config_path, pairing_path.to_string_lossy().as_ref());
             fs::write(
                 &pairing_path,
-                "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 1\n",
+                "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 4102444800\n",
             )
             .expect("write pairing file");
 
@@ -210,7 +211,7 @@ mod tests {
             ));
 
             assert_eq!(code, 1);
-            assert_eq!(output, "pairing code not found: MISSING");
+            assert_eq!(output, "pairing code invalid or expired: MISSING");
             assert!(seen.lock().expect("seen lock").is_empty());
         });
     }

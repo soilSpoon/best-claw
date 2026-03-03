@@ -1,3 +1,6 @@
+pub mod app;
+pub mod command;
+pub mod events;
 pub mod gateway_control;
 pub mod pairing;
 pub mod profile;

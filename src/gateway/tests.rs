@@ -14,7 +14,7 @@ use crate::{
         Role,
         conversation::{ConversationTurnResult, build_gateway_completion_request},
     },
-    runtime::gateway::{
+    gateway::{
         core::{
             load_profile_system_prompt, now_epoch_secs, read_gateway_startup_files,
             read_profile_markdown, run_gateway_core, validate_telegram_bot_token,
@@ -212,7 +212,7 @@ fn format_gateway_started_log_preserves_output_shape() {
 fn format_unknown_control_command_preserves_output_shape() {
     assert_eq!(
         format_unknown_control_command("wat"),
-        "unknown command: wat (use: pairing list | pairing approve <code> | model set <name> | auth | status | skills add-template <name> | skills pending | skills approve <code>)"
+        "unknown command: wat (use: pending list | pairing list | pairing approve <code> | model set <name> | auth | status | skills add-template <name> | skills pending | skills approve <code>)"
     );
 }
 
@@ -228,7 +228,7 @@ fn format_gateway_started_log_with_empty_fields() {
 fn format_unknown_control_command_with_empty_command() {
     assert_eq!(
         format_unknown_control_command(""),
-        "unknown command:  (use: pairing list | pairing approve <code> | model set <name> | auth | status | skills add-template <name> | skills pending | skills approve <code>)"
+        "unknown command:  (use: pending list | pairing list | pairing approve <code> | model set <name> | auth | status | skills add-template <name> | skills pending | skills approve <code>)"
     );
 }
 
@@ -461,7 +461,7 @@ fn process_bridge_map_tui_result_to_exit_covers_branches() {
 async fn gateway_mod_run_gateway_core_path_is_callable() {
     let _home = TempHomeGuard::enter("gateway-mod-run-core-path");
     let (code, message) =
-        crate::runtime::gateway::run_gateway_core(InMemorySessionStore::shared()).await;
+        crate::gateway::run_gateway_core(InMemorySessionStore::shared()).await;
     assert_eq!(code, 2);
     assert!(message.contains("config.toml"));
 }

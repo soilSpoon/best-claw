@@ -1116,9 +1116,9 @@ mod tests {
     #[test]
     fn exchange_token_with_client_success_from_local_server() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create tokio runtime");
+            .enable_all()
+            .build()
+            .expect("create tokio runtime");
         let client = reqwest::Client::new();
         let (url, handle) = start_single_response_test_server(
             "200 OK",
@@ -1143,9 +1143,9 @@ mod tests {
     #[test]
     fn exchange_token_with_client_non_success_status_returns_error() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create tokio runtime");
+            .enable_all()
+            .build()
+            .expect("create tokio runtime");
         let client = reqwest::Client::new();
         let (url, handle) =
             start_single_response_test_server("400 Bad Request", r#"{"error":"invalid_grant"}"#);
@@ -1169,9 +1169,9 @@ mod tests {
     #[test]
     fn exchange_token_with_client_invalid_json_returns_parse_error() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create tokio runtime");
+            .enable_all()
+            .build()
+            .expect("create tokio runtime");
         let client = reqwest::Client::new();
         let (url, handle) = start_single_response_test_server("200 OK", "not-json");
 
@@ -1358,9 +1358,9 @@ mod tests {
     #[test]
     fn exchange_token_with_client_request_failure_returns_error() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("create tokio runtime");
+            .enable_all()
+            .build()
+            .expect("create tokio runtime");
         let client = reqwest::Client::new();
         let listener = TcpListener::bind("127.0.0.1:0").expect("reserve local port");
         let addr = listener.local_addr().expect("reserved local addr");

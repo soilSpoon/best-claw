@@ -94,13 +94,22 @@ async fn handle_control_command(
 
     match command {
         GatewayControlCommand::Status => {
-            let reply = status_reply(model_config, memory_store, chat_id);
+            let status = status_reply(model_config, memory_store, chat_id);
+            let pending = unified_pending_reply(model_config, pairing_control).await;
+            let reply = format!("{status}\n\n{pending}");
             BasicGatewayControlResult {
                 logs: Vec::new(),
                 reply,
             }
         }
-        _ => unreachable!("non-status command should be handled by basic control handler"),
+        GatewayControlCommand::PendingList => {
+            let reply = unified_pending_reply(model_config, pairing_control).await;
+            BasicGatewayControlResult {
+                logs: vec![reply.clone()],
+                reply,
+            }
+        }
+        _ => unreachable!("non-status/pending command should be handled by basic control handler"),
     }
 }
 
@@ -115,6 +124,13 @@ pub(crate) async fn run_runtime_control_command(
             logs: vec!["status is available via telegram /status command".to_string()],
             reply: "status is available via telegram /status command".to_string(),
         }),
+        GatewayControlCommand::PendingList => {
+            let reply = unified_pending_reply(model_config, pairing_control).await;
+            Some(BasicGatewayControlResult {
+                logs: vec![reply.clone()],
+                reply,
+            })
+        }
         _ => handle_basic_gateway_control(model_config, pairing_control, &command).await,
     }
 }
@@ -225,49 +241,87 @@ fn secure_actions_store_from_profile() -> Result<FileSecureActionsStore, String>
     ))
 }
 
+fn render_skills_pending_action(
+    action: &crate::core::secure_actions::SecureGatewayAction,
+) -> String {
+    let requested = match &action.kind {
+        crate::core::secure_actions::SecureGatewayActionKind::SkillAddTemplate { name } => {
+            format!("skills add {name} --template")
+        }
+    };
+
+    format!(
+        "code={} sender_id={} chat_id={} requested_at={} command={}",
+        action.code,
+        action.requested_by_sender_id,
+        action.requested_in_chat_id,
+        action.created_at_epoch_secs,
+        requested,
+    )
+}
+
+fn load_skills_pending_lines() -> Result<Vec<String>, String> {
+    let store = secure_actions_store_from_profile()?;
+    let pending = store
+        .list_pending()
+        .map_err(|err| format!("failed reading secure actions: {err}"))?;
+    Ok(pending.iter().map(render_skills_pending_action).collect())
+}
+
+async fn unified_pending_reply(
+    model_config: &dyn ModelConfigPort,
+    pairing_control: &dyn PairingControlPort,
+) -> String {
+    let pairing_reply = match handle_basic_gateway_control(
+        model_config,
+        pairing_control,
+        &GatewayControlCommand::PairingList,
+    )
+    .await
+    {
+        Some(result) => result.reply,
+        None => "pairing pending:\nNo pending telegram pairing requests.".to_string(),
+    };
+
+    let skills_lines = match load_skills_pending_lines() {
+        Ok(value) => value,
+        Err(err) => return format!("failed to load pending approvals: {err}"),
+    };
+
+    let mut lines = Vec::new();
+    lines.push("pending approvals:".to_string());
+    for line in pairing_reply.lines() {
+        lines.push(format!("[pairing] {line}"));
+    }
+    if skills_lines.is_empty() {
+        lines.push("[skills] no pending security approvals".to_string());
+    } else {
+        for line in skills_lines {
+            lines.push(format!("[skills] {line}"));
+        }
+    }
+
+    lines.join("\n")
+}
+
 fn secure_skills_pending_result() -> ConversationTurnResult {
-    let store = match secure_actions_store_from_profile() {
+    let lines = match load_skills_pending_lines() {
         Ok(value) => value,
         Err(err) => {
             return ConversationTurnResult {
                 blocked: false,
                 user_notice: None,
                 reply: Some(format!("failed to load skills approvals: {err}")),
-                logs: vec![format!("failed resolving profile dir: {err}")],
+                logs: vec![err],
                 compaction_notice: None,
             };
         }
     };
 
-    let pending = match store.list_pending() {
-        Ok(value) => value,
-        Err(err) => {
-            return ConversationTurnResult {
-                blocked: false,
-                user_notice: None,
-                reply: Some(format!("failed to load skills approvals: {err}")),
-                logs: vec![format!("failed reading secure actions: {err}")],
-                compaction_notice: None,
-            };
-        }
-    };
-
-    let reply = if pending.is_empty() {
+    let reply = if lines.is_empty() {
         "no pending security approvals".to_string()
     } else {
-        pending
-            .iter()
-            .map(|action| {
-                format!(
-                    "code={} sender_id={} chat_id={} requested_at={}",
-                    action.code,
-                    action.requested_by_sender_id,
-                    action.requested_in_chat_id,
-                    action.created_at_epoch_secs,
-                )
-            })
-            .collect::<Vec<String>>()
-            .join("\n")
+        lines.join("\n")
     };
 
     ConversationTurnResult {
@@ -400,6 +454,17 @@ pub(crate) async fn run_control_routing(
 
     if let GatewayControlCommand::SkillsApprove(code) = &control_command {
         return Some(secure_skills_approve_result(turn, code));
+    }
+
+    if matches!(control_command, GatewayControlCommand::PendingList) {
+        let reply = unified_pending_reply(model_config, pairing_control).await;
+        return Some(ConversationTurnResult {
+            blocked: false,
+            user_notice: None,
+            reply: Some(reply.clone()),
+            logs: vec![reply],
+            compaction_notice: None,
+        });
     }
 
     let should_persist_session = matches!(

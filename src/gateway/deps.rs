@@ -64,7 +64,7 @@ pub(super) fn run_gateway_pairing_approve(path: &Path, code: &str) -> (i32, Stri
             0,
             format!("Approved telegram sender {} for code {}", sender_id, code),
         ),
-        Ok(None) => (1, format!("pairing code not found: {code}")),
+        Ok(None) => (1, format!("pairing code invalid or expired: {code}")),
         Err(err) => (2, err),
     }
 }

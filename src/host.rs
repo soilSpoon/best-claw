@@ -213,7 +213,7 @@ mod tests {
             write_test_config(&config_path, &pairing_path);
             fs::write(
                 &pairing_path,
-                "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 1\n",
+                "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 4102444800\n",
             )
             .expect("write pairing file");
 
@@ -300,7 +300,7 @@ mod tests {
             write_test_config(&config_path, &pairing_path);
             fs::write(
                 &pairing_path,
-                "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 1\n",
+                "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 4102444800\n",
             )
             .expect("write pairing file");
 
@@ -332,7 +332,7 @@ mod tests {
 
             let (code, output) = run_pairing_approve("MISSING");
             assert_eq!(code, 1);
-            assert_eq!(output, "pairing code not found: MISSING");
+            assert_eq!(output, "pairing code invalid or expired: MISSING");
         });
     }
 
@@ -384,7 +384,7 @@ mod tests {
             write_test_config(&config_path, &pairing_path);
             fs::write(
                 &pairing_path,
-                "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 1\n",
+                "[telegram]\napproved_ids = []\n\n[[telegram.pending]]\ncode = \"ABC123\"\nsender_id = 42\nchat_id = \"chat-42\"\ncreated_at_epoch_secs = 4102444800\n",
             )
             .expect("write pairing file");
 
@@ -427,7 +427,10 @@ mod tests {
     #[test]
     fn render_pairing_approve_result_ok_none() {
         let result = render_pairing_approve_result("ABC123", Ok(None));
-        assert_eq!(result, (1, "pairing code not found: ABC123".to_string()));
+        assert_eq!(
+            result,
+            (1, "pairing code invalid or expired: ABC123".to_string())
+        );
     }
 
     #[test]
